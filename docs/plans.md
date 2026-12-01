@@ -29,7 +29,7 @@ Last updated: 2026-10-24
 | 规则 | 实现 |
 |---|---|
 | 全库只能一个 | `plans.trial = 1` + 部分唯一索引 `uq_plans_trial` |
-| 0 元 + hidden | 后台勾「设为免费试用」后由 `validatePlan()` 强制，填错也没用 |
+| 0 元 + hidden | 后台勾「免费试用」后由 `validatePlan()` 强制，填错也没用 |
 | 必须是 `period` | 试用总得有天数；`term_days` 就是试用时长 |
 | 不能买 | `POST /orders` 命中 → `403 trial_plan_not_for_sale` |
 | 不进 `/plans` | hidden ⇒ 正式列表天然没有它 |
@@ -142,6 +142,9 @@ plans (id, name, kind, price_minor, currency, licence_limit,
 3. 发布前确认商品在商店侧是**可购买状态**（Apple `Ready to Submit` 之后还需随版本提交；
    Play 的 base plan 必须**激活**，否则客户端查不到）。
 
+> 只有 `status='active' + visibility='public' + trial=0` 的套餐才会被商品号反查到。
+> hidden / 试用套餐即使误填了商品 ID，内购轨道也会返回 `product_mismatch`。
+
 两者**不能通用**——是不同的商品注册表，同一个字符串在两边没有任何关联：
 
 | | Apple | Google |
@@ -174,6 +177,18 @@ plans (id, name, kind, price_minor, currency, licence_limit,
 | POST | `/api/admin/plans/preview` | **干跑**：返回落账控制参数 + 升级报价，不写库 |
 
 `preview` 调的是服务端同一份计算，用来回答「这个套餐发布后，用户实际被写成什么」。
+它是**运维/排障用的干跑端点**（核对套餐字段 → cf-api 控制参数的映射、换购报价），
+后台编辑页不再展示原始 JSON —— 那些字段属于实现细节，不该成为租户的日常概念。
+
+**后台页面**（管理面板，与 App 的 `/plans` 不是一回事）：
+
+- `/plans`：套餐列表（发布 / 下线 / 进入编辑）。
+- `/plans/new`、`/plans/:id/edit`：独立的新建 / 编辑页；保存后回列表，未保存离开会拦截。
+- 列表页与编辑页分离：编辑表单不再内联在列表下方（字段多且按 `kind` 条件展开）。
+- **编辑页不提供「上架方式」**：勾「免费试用」即 `visibility=hidden`（服务端也强制），其余一律 `public`；
+  用户不需要理解 public/hidden，发布/下线仍由列表页控制。
+- **售卖渠道可多选**：同一套餐可以同时上网页收银台、App Store、Google Play；商店渠道各自填商品 ID，
+  网页渠道再勾可用支付方式。不勾任何渠道无法保存。
 
 ## 6. 订阅与结算（已实现）
 

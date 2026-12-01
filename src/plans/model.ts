@@ -56,9 +56,10 @@ export interface Plan {
   sort_order: number;
   status: PlanStatus;
   /**
-   * `public` = 上架可见；`hidden` = 仅系统可用（**免费试用套餐**专用）。
-   * hidden 绝不出现在 `/plans`，也不能被 `POST /orders` 点出来 ——
-   * 礼包的「载体套餐」（契约 §2.9.7）必须是 hidden，否则等于开了 0 元购买通道。
+   * `public` = 上架可见；`hidden` = 仅系统可用（**免费试用套餐**专用，
+   * 由服务端强制；后台编辑页不再单独提供「上架方式」）。
+   * hidden 绝不出现在 `/plans`，也不能被 `POST /orders` 或内购商品号反查到。
+   * 礼包从 v23 起不再使用「载体套餐」：赠送走礼包 / 调整权益，不再靠隐藏套餐 0 元开户。
    */
   visibility: "public" | "hidden";
   /**

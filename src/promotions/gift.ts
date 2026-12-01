@@ -158,6 +158,8 @@ export async function claimGiftFor(
     promotionId: number;
     customerId: number;
     codeId?: number | null;
+    /** 凭码兑换入口：有码礼包只允许走这里，不允许从货架点"领取" */
+    viaCode?: boolean;
     now?: Date;
     /** 注册礼包：那一刻刚变首单，语义上仍是新客（见 `checkForCustomer`） */
     assumeFirstPurchase?: boolean;
@@ -172,6 +174,11 @@ export async function claimGiftFor(
   const promo = rowToPromotion(row);
   if (promo.kind !== "gift") return claimResult("not_found", STATE_TEXT.not_found);
   const title = promo.name;
+
+  // 有码礼包 = 不上架；货架领取入口必须拒绝，只能走 /redeem（viaCode）
+  if (!promo.visible && !opts.viaCode) {
+    return claimResult("not_eligible", "这个礼包凭码兑换", { title });
+  }
 
   // ── 1) 资格：人群 / 时间窗 / 次数 / 冷却（全是只读）──
   const check = await checkForCustomer(env, promo, opts.customerId, now, {
@@ -300,9 +307,9 @@ async function applyToSubscription(
     before: Subscription;
     /** 已过 `applicableRewards` 过滤 */
     applied: GiftRewards;
-    /** 只用来写台账与日志：奖励卡只需要 id + 名字 */
+    /** 只用来写台账与日志：推荐礼包只需要 id + 名字 */
     promo: Pick<Promotion, "id" | "name">;
-    /** 礼包有核销行；奖励卡不占名额，传 null */
+    /** 礼包有核销行；推荐礼包不占名额，传 null */
     redemptionId?: number | null;
     platformRemainingGb?: number | null;
     now: Date;
@@ -400,7 +407,7 @@ export interface GiftShelfItem {
   /**
    * 货架上两样东西：
    *   - `promotion` 礼包活动（有名额池、一个活动一个仓）
-   *   - `referral_reward` 推荐奖励卡（**一人多张**，每张独立 `reward_id`）
+   *   - `referral_reward` 推荐礼包（**一人多份**，每份独立 `reward_id`）
    */
   type: "promotion" | "referral_reward";
   /** `type='promotion'` 时有值 */
@@ -478,19 +485,18 @@ export async function listGiftShelf(
 ): Promise<GiftShelf> {
   const deepLink = opts.promotionId ?? null;
 
-  // 货架 = 公开可见的生效礼包 **+ 点名给这个人的**礼包。
-  // 后者只多放 `audience='specific'` 这一类，而且下面 `checkAllForCustomer` 会按名单
-  // 再判一次 —— 不在名单里的人查到了也不会出现，更领不了。
-  // 深链不放开这个过滤 —— 否则一条 `visible=0` 的活动被拿链接猜出来就成了人人可见。
+  // 货架只放**无码礼包**（`visible=1`）。
+  // 定向礼包也是无码礼包：`audience='specific'`，所有可见礼包先查出来，
+  // 再由 `checkAllForCustomer` 按名单过滤 —— 不在名单里的人看不到。
+  // 有码礼包 `visible=0` 是"凭码兑换"，不上货架；深链也只解释、不放开领取。
   const rows = await env.DB.prepare(
     `SELECT ${PROMOTION_COLUMNS} FROM promotions
-      WHERE kind = 'gift' AND status = 'active'
-        AND (visible = 1 OR audience = 'specific')
+      WHERE kind = 'gift' AND status = 'active' AND visible = 1
       ORDER BY id DESC`,
   ).all<PromotionRow>();
   const promos = (rows.results ?? []).map(rowToPromotion);
 
-  // 深链那条如果不在货架上（定向 / 未公开 / 已结束），单独补进来好解释原因
+  // 深链那条如果不在货架上（有码 / 已结束 / 不符合），单独补进来好解释原因
   let extra: Promotion | null = null;
   if (deepLink && !promos.some((p) => p.id === deepLink)) {
     const row = await env.DB.prepare(
@@ -502,7 +508,7 @@ export async function listGiftShelf(
   }
 
   const all = extra ? [...promos, extra] : promos;
-  // 奖励卡与礼包同处一个货架：用户看到的都是"有东西可以领"
+  // 推荐礼包与礼包同处一个货架：用户看到的都是"有东西可以领"
   const cards = await listRewardCards(env, customerId);
 
   const ids = all.map((p) => p.id);
@@ -577,6 +583,17 @@ export async function listGiftShelf(
       continue;
     }
 
+    // 有码礼包不上货架：深链可以解释，但绝不能从这里领（只能走 /redeem）
+    if (!promo.visible) {
+      items.push({
+        ...base,
+        state: "ended",
+        status_text: "这个礼包凭码兑换",
+        claimable: false,
+      });
+      continue;
+    }
+
     items.push({
       ...base,
       state: "available",
@@ -585,7 +602,7 @@ export async function listGiftShelf(
     });
   }
 
-  // ── 推荐奖励卡（§2.9.9）：与礼包并排，用户不用去第二个入口找 ──
+  // ── 推荐礼包（§2.9.9）：与礼包并排，用户不用去第二个入口找 ──
   for (const card of cards) {
     const snap = parseSnapshot(card.promotion_snapshot);
     const claimed = card.state === "claimed";
@@ -617,7 +634,7 @@ export async function listGiftShelf(
 }
 
 // ────────────────────────────────────────────────────────────────────────────
-// 推荐奖励卡（§2.9.9）—— 与礼包共用同一段发放代码
+// 推荐礼包（§2.9.9）—— 与礼包共用同一段发放代码
 // ────────────────────────────────────────────────────────────────────────────
 
 /** 卡上的活动快照（`{name,badge,rewards}`）；坏数据不抛错，当作空快照 */
@@ -653,7 +670,7 @@ export interface RewardClaimResult extends GiftClaimResult {
 }
 
 /**
- * **领一张推荐奖励卡**（`POST /me/rewards/{reward_id}/claim`）。
+ * **领一份推荐礼包**（`POST /me/rewards/{reward_id}/claim`）。
  *
  * 与 `claimGiftFor` 的区别只有三处（契约 §2.9.9 ③）：
  *   - 路径参数是**发放实例 id**，不是活动 id（一人可以有多张卡）；
@@ -676,7 +693,7 @@ export async function claimRewardCard(
 
   if (card.state === "claimed") {
     return withId(
-      claimResult("already_claimed", `这张奖励卡已经领过了（${(card.claimed_at ?? "").slice(0, 10)}）`, {
+      claimResult("already_claimed", `这份推荐礼包已经领过了（${(card.claimed_at ?? "").slice(0, 10)}）`, {
         title,
       }),
     );
@@ -684,7 +701,7 @@ export async function claimRewardCard(
 
   const before = await customerSubscription(env, opts.customerId);
   if (!before) {
-    return withId(claimResult("not_eligible", "需要先有套餐才能领取这份奖励", { title }));
+    return withId(claimResult("not_eligible", "需要先有套餐才能领取这份推荐礼包", { title }));
   }
 
   const applied = applicableRewards(before, parseRewards(card.rewards_json));
@@ -704,7 +721,7 @@ export async function claimRewardCard(
     if (!fresh || fresh.traffic_remaining_gb === null) {
       await releaseRewardCard(env, card.id);
       return withId(
-        claimResult("not_applicable", "平台的剩余流量暂时读不到，这张卡稍后再领", { title }),
+        claimResult("not_applicable", "平台的剩余流量暂时读不到，这份推荐礼包稍后再领", { title }),
       );
     }
     platformRemainingGb = fresh.traffic_remaining_gb;

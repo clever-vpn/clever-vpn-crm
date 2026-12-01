@@ -57,6 +57,13 @@
       "when": 1795670187763,
       "tag": "0007_foamy_talkback",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1795750000000,
+      "tag": "0008_gift_two_modes",
+      "breakpoints": true
     }
   ]
 }

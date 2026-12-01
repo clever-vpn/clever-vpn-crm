@@ -9,8 +9,9 @@
  *      一定出现并解释原因（用户是拿着链接来的）；
  *   4. 领过 ⇒ `claimed`，不再可领；
  *   5. 并发抢**最后一份** ⇒ 恰好一个人拿到，另一个明确 `sold_out`，绝不超发。
- *   6. **定向礼包**（`audience=specific` + 不公开）出现在**被点名那位**的货架上 ——
+ *   6. **定向礼包**（`audience=specific`）出现在**被点名那位**的货架上 ——
  *      这是删掉「管理员代领」之后它唯一的入口。
+ *   7. **有码礼包**（`visible=0`）不上货架，只能凭码兑换。
  */
 import { exports as rawExports } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -204,7 +205,7 @@ describe("货架状态", () => {
   });
 
   it("领过 ⇒ claimed，且不再可领", async () => {
-    const id = await makePromotion({ name: "领一次", rewards: { days: 3 }, visible: false });
+    const id = await makePromotion({ name: "领一次", rewards: { days: 3 } });
     const res = await claim(id, shelfToken);
     expect(res.status).toBe(200);
     const body = (await res.json()) as { ok: boolean; state: string; result_text: string };
@@ -217,7 +218,7 @@ describe("货架状态", () => {
     expect(again.ok).toBe(false);
     expect(again.state).toBe("already_claimed");
 
-    // 深链那条不会因为 visible=0 消失，并且状态是 claimed
+    // 深链仍能看到自己领过的记录，状态是 claimed
     const items = await shelf(shelfToken, `?promotion_id=${id}`);
     const mine = items.find((i) => i.promotion_id === id);
     expect(mine).toBeTruthy();
@@ -248,7 +249,6 @@ describe("货架状态", () => {
       name: "只给指定人",
       rewards: { days: 1 },
       audience: "specific",
-      visible: false,
     });
 
     const plain = await shelf(lateToken);
@@ -282,7 +282,7 @@ describe("货架状态", () => {
     expect(res.status).toBe(404);
   });
 
-  it("没有订阅也没有载体套餐 ⇒ 不给领，并说清要找客服", async () => {
+  it("没有订阅 ⇒ 不给领，并说清要先有套餐", async () => {
     const id = await makePromotion({ name: "需要套餐", rewards: { days: 1 } });
     const res = (await (await claim(id, nobodyToken)).json()) as {
       ok: boolean;
@@ -323,7 +323,7 @@ describe("并发抢最后一份", () => {
  *
  * 所以「只给这几个人」必须靠货架自己成立：被点名的人在货架上看得见、点得动；
  * 名单外的人既看不见，硬调接口也只会得到 `not_eligible`。
- * 后台里这个开关就叫「定向可见」（`visible=false` + `audience=specific`）。
+ * 定向靠 `audience=specific`，不是 `visible`；`visible=false` 是有码礼包（不上架）。
  */
 describe("定向礼包（货架是唯一入口）", () => {
   it("名单内的人不用深链就能看见并自己领；名单外看不见也领不到", async () => {
@@ -331,7 +331,6 @@ describe("定向礼包（货架是唯一入口）", () => {
       name: "客服补偿礼包",
       rewards: { days: 5 },
       audience: "specific",
-      visible: false,
     });
     const targetId = await customerIdOf(LATE);
     await env.DB.prepare(
@@ -361,6 +360,61 @@ describe("定向礼包（货架是唯一入口）", () => {
 
     // ⑤ 领完他自己也看不到第二份
     const after = (await shelf(lateToken)).find((i) => i.promotion_id === id);
+    expect(after?.state).toBe("claimed");
+  });
+});
+
+
+/**
+ * 有码礼包：不上架，只凭码兑换。
+ *
+ * 这是两类礼包的分界：无码=货架，有码=码；不存在"上架 + 也能发码"。
+ */
+describe("有码礼包（不上架，凭码兑换）", () => {
+  it("货架不出现；点领取被拒；深链只解释；凭码能兑", async () => {
+    const id = await makePromotion({ name: "渠道礼包", rewards: { days: 2 }, visible: false });
+    await env.DB.prepare(
+      `INSERT INTO promotion_codes
+         (promotion_id, code, batch_id, max_uses, status, expires_at, note, created_at)
+       VALUES (?, 'SHELFCODE', NULL, 1, 'active', NULL, 'test', ?)`,
+    )
+      .bind(id, new Date().toISOString())
+      .run();
+
+    // ① 普通货架：不出现
+    const plain = await shelf(shelfToken);
+    expect(plain.some((i) => i.promotion_id === id)).toBe(false);
+
+    // ② 直接从货架点领取：拒绝，明确告诉用户凭码
+    const blocked = (await (await claim(id, shelfToken)).json()) as {
+      ok: boolean;
+      state: string;
+      result_text: string;
+    };
+    expect(blocked.ok).toBe(false);
+    expect(blocked.state).toBe("not_eligible");
+    expect(blocked.result_text).toContain("凭码");
+
+    // ③ 深链：出现，但不可领
+    const linked = (await shelf(shelfToken, `?promotion_id=${id}`)).find(
+      (i) => i.promotion_id === id,
+    );
+    expect(linked?.state).toBe("ended");
+    expect(linked!.claimable).toBe(false);
+    expect(linked!.status_text).toContain("凭码");
+
+    // ④ 凭码兑换：正常到账
+    const redeemed = await appCall("/api/app/v1/redeem", shelfToken, {
+      method: "POST",
+      body: { code: "SHELFCODE" },
+    });
+    expect(redeemed.status).toBe(200);
+    expect(((await redeemed.json()) as { ok: boolean }).ok).toBe(true);
+
+    // ⑤ 领完后深链显示 claimed
+    const after = (await shelf(shelfToken, `?promotion_id=${id}`)).find(
+      (i) => i.promotion_id === id,
+    );
     expect(after?.state).toBe("claimed");
   });
 });

@@ -1,5 +1,39 @@
 /** `/api/admin` 的极薄封装：统一错误形状 + CSRF 头。 */
 
+/**
+ * 套餐类型从 `plan-types.ts` 引入并原样 re-export：
+ * 纯逻辑单测（Node，无 DOM）需要单独 import 类型，不能把本文件的运行时写法带进去。
+ */
+import type { PlanChannel, PlanDraft, PlanKind, PlanStatus, PlanView } from "./plan-types";
+export type { PlanChannel, PlanDraft, PlanKind, PlanStatus, PlanView } from "./plan-types";
+
+/**
+ * 促销类型同理搬到 `promotion-types.ts`（页面仍从这里取，调用侧不用改）。
+ */
+import type {
+  GiftRewards,
+  PromotionCodeView,
+  PromotionDraft,
+  PromotionKind,
+  PromotionStatus,
+  PromotionView,
+  ReferralEffectRow,
+  ReferralEffectStats,
+} from "./promotion-types";
+export type {
+  Audience,
+  BenefitType,
+  GiftRewards,
+  PromotionCodeView,
+  PromotionDraft,
+  PromotionKind,
+  PromotionStatus,
+  PromotionView,
+  ReferralEffectRow,
+  ReferralEffectStats,
+  RewardType,
+} from "./promotion-types";
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
@@ -96,72 +130,6 @@ export interface AuditEntry {
   action: string;
   target: string | null;
   detail: string | null;
-}
-
-export type PlanKind = "period" | "traffic" | "addon";
-export type PlanStatus = "draft" | "active" | "retired";
-
-export interface PlanChannel {
-  channel: "web_checkout" | "apple_iap" | "google_play";
-  methods?: string[];
-}
-
-/** 与 `clients.md` §2.4.7 的 Plan 结构一致；后台额外带 status 等字段 */
-export interface PlanView {
-  plan_id: string;
-  name: string;
-  kind: PlanKind;
-  price_minor: number;
-  currency: string;
-  licence_limit: number;
-  term_days: number | null;
-  monthly_quota_gb: number | null;
-  traffic_gb: number | null;
-  validity_days: number | null;
-  line_ids: number[];
-  speed: { up_mbps: number | null; down_mbps: number | null } | null;
-  sales_channels: PlanChannel[];
-  store_product_id: { apple?: string; google?: string };
-  status: PlanStatus;
-  /** public = 上架可见；hidden = 仅系统可用（免费试用套餐，不对外出售） */
-  visibility: "public" | "hidden";
-  /** 免费试用套餐（全库最多一个）：0 元 + hidden，注册后自动开通，不能被购买 */
-  trial: boolean;
-  sort_order: number;
-  retired_at: string | null;
-}
-
-/** 提交给 `/api/admin/plans` 的输入（服务端 `validatePlan` 会再校验一遍） */
-export interface PlanDraft {
-  id: string;
-  name: string;
-  kind: PlanKind;
-  price_minor: number;
-  currency: string;
-  licence_limit: number;
-  term_days: number | null;
-  monthly_quota_gb: number | null;
-  traffic_gb: number | null;
-  validity_days: number | null;
-  line_ids: number[];
-  up_mbps: number | null;
-  down_mbps: number | null;
-  sales_channels: PlanChannel[];
-  store_product_id: { apple?: string; google?: string };
-  visibility: "public" | "hidden";
-  /** 免费试用套餐：服务端会强制 price=0 + hidden + period */
-  trial: boolean;
-  sort_order: number;
-}
-
-/** 换购报价（`clients.md` §2.4.8） */
-export interface Quote {
-  allowed: boolean;
-  reason: string | null;
-  settlement: "new" | "residual_trade_in" | "store_proration";
-  residual_minor: number | null;
-  payable_minor: number | null;
-  expires_at: string | null;
 }
 
 /**
@@ -485,8 +453,8 @@ export const api = {
   revokeSession: (sid: string) => call<{ ok: true }>("DELETE", `/sessions/${sid}`),
   enrollTotp: () => call<{ secret: string; uri: string }>("POST", "/2fa/enroll"),
   activateTotp: (code: string) => call<{ ok: true }>("POST", "/2fa/activate", { code }),
-  disableTotp: (password: string) =>
-    call<{ ok: true }>("POST", "/2fa/disable", { password }),
+  disableTotp: (password: string, code: string) =>
+    call<{ ok: true }>("POST", "/2fa/disable", { password, code }),
   audit: (limit = 50) => call<{ entries: AuditEntry[] }>("GET", `/audit?limit=${limit}`),
 
   // ── 套餐（销售策略的唯一写入口）──
@@ -496,13 +464,16 @@ export const api = {
     call<{ plan: PlanView }>("PATCH", `/plans/${id}`, input),
   publishPlan: (id: string) => call<{ plan: PlanView }>("POST", `/plans/${id}/publish`),
   retirePlan: (id: string) => call<{ plan: PlanView }>("POST", `/plans/${id}/retire`),
-  /** 干跑：看清落账参数与换购报价，不写库 */
-  previewPlan: (plan: Partial<PlanDraft>, current: CurrentSubscriptionInput | null) =>
-    call<{ plan: PlanView; control: Record<string, unknown>; quote: Quote }>(
-      "POST",
-      "/plans/preview",
-      { plan, current },
-    ),
+  // ── 概览（后台首页一次取全）──
+  overview: (range: { since: string; until: string }) => {
+    const q = new URLSearchParams(range).toString();
+    return call<Overview>("GET", `/overview?${q}`);
+  },
+  /** 营销报表：按活动核销 / 实收 / 让利（只读） */
+  marketingReport: (range: { since: string; until: string }) => {
+    const q = new URLSearchParams(range).toString();
+    return call<MarketingReport>("GET", `/marketing/report?${q}`);
+  },
   // ── 客户与订单 ──
   customers: () => call<{ customers: AdminCustomer[] }>("GET", "/customers"),
   createCustomer: (email: string) =>
@@ -618,6 +589,15 @@ export const api = {
     call<{ promotion: PromotionView }>("PATCH", `/promotions/${id}`, input),
   publishPromotion: (id: number) => call<{ ok: true }>("POST", `/promotions/${id}/publish`),
   endPromotion: (id: number) => call<{ ok: true }>("POST", `/promotions/${id}/end`),
+  /** 复制为新草稿：不复制码与核销，只复制规则（定向活动连名单一起） */
+  duplicatePromotion: (id: number) =>
+    call<{ promotion: PromotionView }>("POST", `/promotions/${id}/duplicate`),
+  /** 延期：只能往后（发布后才可用） */
+  extendPromotion: (id: number, endsAt: string) =>
+    call<{ ok: true }>("POST", `/promotions/${id}/extend`, { ends_at: endsAt }),
+  /** 礼包加名额：只能调大（发布后才可用） */
+  supplyPromotion: (id: number, maxUses: number) =>
+    call<{ ok: true }>("POST", `/promotions/${id}/supply`, { max_uses: maxUses }),
   /** 只有「草稿 + 无码 + 无核销」能删 */
   deletePromotion: (id: number) => call<{ ok: true }>("DELETE", `/promotions/${id}`),
   /** 用户侧兑换（官网账户页用；App 走同一个端点） */
@@ -636,7 +616,13 @@ export const api = {
     call<{ codes: PromotionCodeView[] }>("GET", `/promotions/${id}/codes`),
   generatePromotionCodes: (
     id: number,
-    input: { count: number; max_uses?: number; prefix?: string | null; note?: string | null },
+    input: {
+      count: number;
+      max_uses?: number;
+      prefix?: string | null;
+      note?: string | null;
+      expires_at?: string | null;
+    },
   ) => call<{ batch_id: string; codes: { id: number; code: string }[]; requested: number }>(
     "POST",
     `/promotions/${id}/codes`,
@@ -644,6 +630,17 @@ export const api = {
   ),
   revokePromotionCode: (id: number, codeId: number) =>
     call<{ ok: true }>("DELETE", `/promotions/${id}/codes/${codeId}`),
+  /** 整批作废：只作废该批次里还 active 的码 */
+  revokePromotionCodeBatch: (id: number, batchId: string) =>
+    call<{ ok: true; revoked: number }>("POST", `/promotions/${id}/codes/revoke`, {
+      batch_id: batchId,
+    }),
+  /** 邀请效果：统计 + 最近邀请记录 */
+  promotionReferrals: (id: number) =>
+    call<{ stats: ReferralEffectStats; rows: ReferralEffectRow[] }>(
+      "GET",
+      `/promotions/${id}/referrals`,
+    ),
   promotionTargets: (id: number) =>
     call<{ customers: { id: number; email: string; display_name: string | null }[] }>(
       "GET",
@@ -654,81 +651,6 @@ export const api = {
       customer_ids: customerIds,
     }),
 };
-
-// ── 营销 / 促销 ──
-
-/** coupon = 优惠券（改订单金额）；gift = 礼包（改权益）；referral = 邀请返利（关系 + 双方奖励） */
-export type PromotionKind = "coupon" | "gift" | "referral";
-/** 人群（契约 §2.9.6）：全员 / 新客 / 老客 / 快到期 / 已过期 / 点名 */
-export type Audience = "all" | "new" | "existing" | "expiring" | "expired" | "specific";
-/** 礼包奖励项：只改权益，不改金额。两个维度互相独立，不适用于当前套餐的会被忽略 */
-export interface GiftRewards {
-  days: number;
-  gb: number;
-}
-export interface PromotionCodeView {
-  id: number;
-  code: string;
-  batch_id: string | null;
-  max_uses: number;
-  used: number;
-  status: string;
-  expires_at: string | null;
-  note: string | null;
-  created_at: string;
-}
-export type PromotionStatus = "draft" | "active" | "ended";
-export type BenefitType = "amount" | "percent";
-export type RewardType = "days" | "gb" | "none";
-
-/**
- * 后台视图。`code` 为 null 表示**自动生效**（用户不需要输入任何码）。
- * 与 `src/admin/promotions.ts` 的 `view()` 一一对应。
- */
-export interface PromotionView {
-  id: number;
-  /** 优惠券是否「不用码就生效」（礼包 / 邀请恒为 false） */
-  auto_apply: boolean;
-  name: string;
-  kind: PromotionKind;
-  benefit_type: BenefitType;
-  /** amount = 分；percent = 1–100 */
-  benefit_value: number;
-  min_subtotal_minor: number;
-  limit_plan_kinds: PlanKind[];
-  limit_plan_ids: string[];
-  /** 礼包奖励项（kind=gift 才有意义） */
-  rewards: GiftRewards;
-  /** 领取成功后是否发**收据**邮件（默认 false：结果已经同步显示在页面上） */
-  notify: boolean;
-  audience: Audience;
-  /** audience=expiring 时必填（N 天内到期） */
-  audience_days: number | null;
-  cooldown_hours: number | null;
-  new_user_within_days: number | null;
-  starts_at: string | null;
-  ends_at: string | null;
-  max_uses: number | null;
-  max_uses_per_customer: number;
-  badge_label: string | null;
-  /** 定价页上用户真正看到的那句话（含系统生成的人群前缀），只读 */
-  badge_label_full: string | null;
-  visible: boolean;
-  referrer_reward_type: RewardType | null;
-  referrer_reward_value: number | null;
-  referee_reward_type: RewardType | null;
-  referee_reward_value: number | null;
-  status: PromotionStatus;
-  /** 已核销次数 */
-  uses?: number;
-  /** 码统计：个数 / 可用个数 / 总容量（null = 有不限量的码） */
-  code_stats?: { codes: number; active: number; capacity: number | null };
-}
-
-export type PromotionDraft = Omit<
-  PromotionView,
-  "id" | "status" | "uses" | "badge_label_full" | "code_stats"
->;
 
 
 // ── 客户与订单 ──
@@ -786,6 +708,69 @@ export interface AdminOrder {
   pay_url: string | null;
   /** 已退金额（分）；**累计**，可多次部分退款 */
   refunded_minor: number;
+}
+
+/** 即将到期客户（概览右栏） */
+export interface OverviewExpiring {
+  customer_id: number;
+  email: string;
+  display_name: string | null;
+  plan_id: string;
+  plan_name: string | null;
+  expires_at: string;
+}
+
+/**
+ * 概览（`GET /api/admin/overview`）。
+ *
+ * 「今日」不是服务端概念：窗口由前端按浏览器本地时区算好再传（见 `overview-window.ts`），
+ * 否则 UTC+8 的租户在早上看到的「今日」会从本地 08:00 才开始算。
+ */
+export interface MarketingReportRow {
+  id: number;
+  name: string;
+  kind: PromotionKind;
+  status: PromotionStatus;
+  redemptions: number;
+  orders: number;
+  revenue_minor: number;
+  discount_minor: number;
+  new_orders: number;
+  renew_orders: number;
+  /** 礼包没有订单，为 null */
+  new_share: number | null;
+  renew_share: number | null;
+}
+
+export interface MarketingReport {
+  window: { since: string; until: string };
+  totals: {
+    redemptions: number;
+    orders: number;
+    revenue_minor: number;
+    discount_minor: number;
+    new_orders: number;
+    renew_orders: number;
+    discount_ratio: number | null;
+  };
+  promotions: MarketingReportRow[];
+}
+
+export interface Overview {
+  window: { since: string; until: string };
+  customers: { total: number; created_in_window: number };
+  subscriptions: { total: number; active: number; expiring_7d: number };
+  orders: {
+    pending: number;
+    /** 已收钱但权益没落账（真正要人处理的那批） */
+    provisioning: number;
+    paid_in_window: number;
+    /** 窗口内收款（未扣退款、不含手续费） */
+    revenue_minor: number;
+    refunds_minor: number;
+  };
+  recent_orders: AdminOrder[];
+  expiring: OverviewExpiring[];
 }
 
 /** 支付网关（服务端**从不回显密钥**，只回 `has_secret`） */
@@ -911,13 +896,3 @@ export interface GatewaysResponse {
 }
 
 /** 与服务端 `CurrentSubscription` 对齐（仅预览用） */
-export interface CurrentSubscriptionInput {
-  plan_id: string;
-  kind: "period" | "traffic";
-  paid_minor: number;
-  term_days: number | null;
-  traffic_gb: number | null;
-  expires_at: string | null;
-  remaining_gb: number | null;
-  unlimited: boolean;
-}

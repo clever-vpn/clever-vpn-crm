@@ -20,6 +20,8 @@ import {
 } from "./crypto";
 import { consumeCode, issueCode } from "./email-code";
 import { handleAdminPlans } from "./plans";
+import { handleAdminOverview } from "./overview";
+import { handleAdminMarketingReport } from "./marketing-report";
 import { handleAdminGateways } from "./gateways";
 import { handleAdminGatewayAi } from "./gateway-ai";
 import { handleAdminGatewayDocFetch } from "./gateway-ai-fetch";
@@ -488,6 +490,14 @@ export async function handleAdminApi(
     .bind(new Date().toISOString(), session.id)
     .run();
 
+  // ── 概览（客户 / 订阅 / 订单的聚合计数，首页用）────────────────────
+  const overviewResponse = await handleAdminOverview(request, env);
+  if (overviewResponse) return overviewResponse;
+
+  // ── 营销报表（按活动聚合核销 / 实收 / 让利；只读）────────────────────
+  const marketingReportResponse = await handleAdminMarketingReport(request, env);
+  if (marketingReportResponse) return marketingReportResponse;
+
   // ── 套餐设计器（销售策略的唯一写入口）──────────────────────────────
   const plansResponse = await handleAdminPlans(request, env, admin.email);
   if (plansResponse) return plansResponse;
@@ -665,9 +675,15 @@ export async function handleAdminApi(
   }
 
   if (method === "POST" && path === "/2fa/disable") {
+    if (!admin.totp_enabled || !admin.totp_secret) return fail(409, "totp_not_enabled");
     const body = await readBody(request);
     if (!(await verifyPassword(str(body.password), admin.password_hash))) {
       return fail(401, "invalid_password");
+    }
+    // 关闭第二因素必须同时证明密码 + 验证器。只验密码等于拿到密码就能
+    // 自己把 2FA 关掉，第二因素形同虚设。
+    if (!(await verifyTotp(admin.totp_secret, str(body.code)))) {
+      return fail(400, "invalid_code");
     }
     await env.DB.prepare(
       `UPDATE admin_users SET totp_enabled = 0, totp_secret = NULL, updated_at = ? WHERE id = ?`,

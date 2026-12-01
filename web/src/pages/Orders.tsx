@@ -16,16 +16,7 @@ import {
 import { ReloadOutlined } from "@ant-design/icons";
 
 import { api, ApiError, type AdminOrder } from "../api";
-
-const STATUS: Record<string, { color: string; text: string }> = {
-  pending: { color: "default", text: "待支付" },
-  paid: { color: "blue", text: "已付款" },
-  provisioning: { color: "orange", text: "发放中" },
-  active: { color: "green", text: "已完成" },
-  refunded: { color: "red", text: "已退款" },
-  expired: { color: "default", text: "已超时" },
-  closed: { color: "default", text: "已关闭" },
-};
+import { ORDER_STATUS, orderStatusOf } from "../order-status";
 
 const SOURCE: Record<string, string> = { purchase: "自助", gift: "赠送", manual: "后台", mock: "测试", test: "网关测试", sandbox: "PayPal 测试" };
 const KIND: Record<string, string> = { period: "周期", traffic: "流量包", addon: "加购包" };
@@ -94,7 +85,7 @@ export default function Orders() {
               style={{ width: 140 }}
               value={status}
               onChange={(v) => setStatus(v)}
-              options={Object.entries(STATUS).map(([value, s]) => ({ value, label: s.text }))}
+              options={Object.entries(ORDER_STATUS).map(([value, s]) => ({ value, label: s.text }))}
             />
             <Button icon={<ReloadOutlined />} onClick={() => void load()} loading={loading}>
               刷新
@@ -156,7 +147,10 @@ export default function Orders() {
             {
               title: "状态",
               dataIndex: "status",
-              render: (s: string) => <Tag color={STATUS[s]?.color}>{STATUS[s]?.text ?? s}</Tag>,
+              render: (s: string) => {
+                const view = orderStatusOf(s);
+                return <Tag color={view.color}>{view.text}</Tag>;
+              },
             },
             {
               title: "方式",

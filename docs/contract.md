@@ -23,7 +23,7 @@ Last updated: 2026-11-26
 | 终端接口 | `/api/app/v1/*`（✅ 登录/套餐/报价/下单/订阅/邀请/礼包/时间线已实现）；契约见 `clients`（`clients.md`），版本由路径承载 |
 | 用户视角视图 | **全部「CRM 出文案/形式、客户端只渲染」**：`GET /me/timeline`（`title`/`delta_text`/`tone`；`settle`/`hold` 不进）、`GET /orders`（`title`/`amount_text`/`status_text`/`tag`/`tag_tone`/`next_poll_after_ms`）、`GET /me/gifts`（`state`/`status_text`/`rewards_text`/`claimable`/`claim_action`/`empty_text`）、`POST /me/gifts/{id}/claim`（`ok`/`state`/`result_text`）、`GET /subscription`（`status`/`reason`/`status_text`/`tag`/`tag_tone`/`next_reset_at`/`code`） |
 | 站点 / 官网 | Site 与 App 共用同一批端点（Bearer + localStorage）；没有 `GET /support`，客服地址由 `app.json.links.support` 构建期固定 |
-| 兑换码 | `POST /api/app/v1/redeem`：登录后输码换礼包权益；失败一律 `200 + ok:false + state + result_text`，猜码过频 `429`（统一信封）；与礼包/奖励卡领取同形 |
+| 兑换码 | `POST /api/app/v1/redeem`：登录后输码换礼包权益；失败一律 `200 + ok:false + state + result_text`，猜码过频 `429`（统一信封）；与礼包/推荐礼包领取同形 |
 | 促销 | 三类物件：优惠券（金额）+ 礼包（权益）+ 邀请（关系），见 [promotion.md](promotion.md)；✅ 已实现（`/plans` 角标、`/quote` 折扣、`/auth/verify` 邀请码、`/me.referral`、支付成功才核销、礼包发放 / 人群六值 / 冷却 / 到期挽回定时任务） |
 | 套餐 | **`kind` 三选一**（`period` / `traffic` / `addon`），见 [plans.md](plans.md)；**销售策略全在 CRM**，App 只渲染 |
 | 币种 | **单币种**，初始化时设定（默认 `CNY`），之后不可改；金额一律用最小单位整数（分） |

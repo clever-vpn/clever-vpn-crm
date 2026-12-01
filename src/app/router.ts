@@ -698,7 +698,7 @@ async function route(request: Request, env: Env, path: string, method: string): 
     });
   }
 
-  // ── 推荐奖励卡领取（契约 §2.9.9 ②）──
+  // ── 推荐礼包领取（契约 §2.9.9 ②）──
   //  请求/响应形状与礼包领取**完全一致**，客户端复用同一个弹窗。
   //  差别只有三处：路径参数是**发放实例 id**、没有 sold_out、不占活动名额。
   const claimReward = path.match(/^\/me\/rewards\/(\d+)\/claim$/);

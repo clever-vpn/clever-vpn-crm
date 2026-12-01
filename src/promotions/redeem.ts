@@ -13,7 +13,6 @@
 import { lookupCode, normalizeCode } from "./codes";
 import { claimGiftFor } from "./gift";
 import { EMPTY_REWARDS } from "./model";
-import { customerSubscription } from "../subscriptions/store";
 
 import type { Env } from "../env";
 import type { GiftClaimState } from "./gift";
@@ -177,27 +176,25 @@ export async function redeemGiftCode(
     return fail("这个兑换码已经被领完了");
   }
 
-  // ── 3) 发放（人群 / 次数 / 冷却 / 载体套餐开户都在 `claimGiftFor` 里）──
+  // ── 3) 发放（人群 / 次数 / 冷却都在 `claimGiftFor` 里）──
   // 输码**本身就是**一次领取：用户已经在"拉"了，
   // 他要知道的结果（拿到了什么 / 为什么不行）必须当场返回，
   // 所以走同一个 `claimGiftFor`，只是多带一个 `codeId`。
   const promo = hit.promotion;
-  // 领之前有没有订阅 —— 用来告诉前端"这次是给你新开的户"
-  const hadSub = Boolean(await customerSubscription(env, opts.customerId));
   const grant = await claimGiftFor(env, {
     promotionId: promo.id,
     customerId: opts.customerId,
     now,
     codeId: hit.codeId,
+    viaCode: true,
   });
   if (grant.state === "not_found") return fail("兑换码不对，或者这个活动已经结束了", "invalid_code");
   if (grant.state !== "granted") return fail(grant.message, grant.state);
 
   await recordSuccess(env, opts.customerId, code, now);
   const view = await snapshot(env, opts.customerId);
-  const head = hadSub
-    ? `「${promo.name}」已到账`
-    : `「${promo.name}」已到账，并为你开通了体验套餐`;
+  // v23 起礼包只加在已有订阅上 —— 能走到这里就一定有订阅，不需要"替你开户"的文案
+  const head = `「${promo.name}」已到账`;
   return {
     status: 200,
     body: {
@@ -207,7 +204,8 @@ export async function redeemGiftCode(
       result_text: `${head}，可以在「我的订阅」里看到`,
       // @deprecated 旧站点 SDK 1.2.0
       promotion_name: promo.name,
-      opened: !hadSub,
+      // @deprecated 旧站点 SDK 1.2.0；v23 起礼包不再开户，恒为 false
+      opened: false,
       applied: grant.applied,
       expires_at: view.expires_at,
       remaining_gb: view.remaining_gb,

@@ -66,14 +66,20 @@ async function channelConfig(
   };
 }
 
-/** 在架的套餐（与 `/plans` 同一份数据；商品号 → 套餐的反查用它） */
+/**
+ * 在架的**可售**套餐（与 `/plans` 同一口径；商品号 → 套餐的反查用它）
+ *
+ * 必须同时排除 `visibility='hidden'` 与 `trial=1`：隐藏/试用套餐不能被商品号
+ * 反查到，否则「不能购买」只挡了网页轨道，内购仍能落单。
+ */
 async function loadActivePlans(env: Env): Promise<Plan[]> {
   const rows = await env.DB.prepare(
     `SELECT id, name, kind, price_minor, currency, licence_limit, term_days, monthly_quota_gb,
        traffic_gb, validity_days, line_ids, up_mbps, down_mbps, sales_channels,
        store_product_id, sort_order, status, visibility, retired_at, trial, created_at,
        updated_at
-     FROM plans WHERE status = 'active' ORDER BY sort_order, id`,
+     FROM plans WHERE status = 'active' AND visibility = 'public' AND trial = 0
+     ORDER BY sort_order, id`,
   ).all<Parameters<typeof rowToPlan>[0]>();
   return (rows.results ?? []).map(rowToPlan);
 }

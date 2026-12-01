@@ -6,7 +6,7 @@
  * `d1_migrations` 台账里的文件名集合必须与 `files[].name` 集合相等 ——
  * 缺就 `batch` 补上，多就是"库比代码新"，拒绝服务。
  *
- * `schemaVersion`（sha256:dd4bf216d3d1263b）是全部 `(name, sql)` 的内容指纹，
+ * `schemaVersion`（sha256:5dfd53a44768c08d）是全部 `(name, sql)` 的内容指纹，
  * 只用于日志与排障 —— **不参与门禁判断**（判据是文件名集合，理由见 ADR
  * `0007-tenant-migration-execution.md`）。
  */
@@ -23,7 +23,7 @@ export const MIGRATION_BUNDLE: {
   readonly schemaVersion: string;
   readonly files: readonly EmbeddedMigrationFile[];
 } = {
-  "schemaVersion": "sha256:dd4bf216d3d1263b",
+  "schemaVersion": "sha256:5dfd53a44768c08d",
   "files": [
     {
       "name": "0000_baseline.sql",
@@ -163,6 +163,13 @@ export const MIGRATION_BUNDLE: {
       "sha256": "f8de6240db4a5c8c3a2037b58d2ba7fa9180f4fa8cbfe006159c7fd879ea11ef",
       "statements": [
         "ALTER TABLE `orders` ADD `provision_action` text;"
+      ]
+    },
+    {
+      "name": "0008_gift_two_modes.sql",
+      "sha256": "aa379ec52d3f2bda726fbe9b93338fe7909b11ed65f7eea2beed6d0bc80d2cfe",
+      "statements": [
+        "-- 礼包只有两类：无码（visible=1，上货架）/ 有码（visible=0，不上架，凭码兑换）。\n-- 旧 UI 允许“上架 + 码”的意外组合；有码的一律收敛为有码礼包，码继续可用、货架入口消失。\nUPDATE promotions\nSET visible = 0\nWHERE kind = 'gift'\n  AND EXISTS (SELECT 1 FROM promotion_codes c WHERE c.promotion_id = promotions.id);\n\n-- 旧版 visible=0 + 指定客户的礼包，实际一直出现在名单用户的货架上（货架查询原先带 OR）。\n-- 无码的恢复为上架；有码的已在上一条变成有码模式，不再改动。\nUPDATE promotions\nSET visible = 1\nWHERE kind = 'gift'\n  AND visible = 0\n  AND audience = 'specific'\n  AND NOT EXISTS (SELECT 1 FROM promotion_codes c WHERE c.promotion_id = promotions.id);"
       ]
     }
   ]
