@@ -51,6 +51,7 @@
     "@noble/hashes": "^2.4.0",
     "antd": "^5.29.3",
     "drizzle-orm": "^0.45.4",
+    "qrcode.react": "^4.2.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   }

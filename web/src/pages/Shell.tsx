@@ -23,21 +23,39 @@ import {
   GlobalOutlined,
   AppstoreAddOutlined,
   LinkOutlined,
+  SafetyCertificateOutlined,
   SettingOutlined,
   TeamOutlined,
 } from "@ant-design/icons";
 import { api, type Me } from "../api";
-import { canNavigate, GATEWAY_LIST_PATH, navigate, parseGatewayRoute } from "../nav";
-import ComingSoon from "./ComingSoon";
+import brandMarkUrl from "../assets/brand-mark-white.svg?url";
+import {
+  canNavigate,
+  GATEWAY_LIST_PATH,
+  navigate,
+  parseGatewayRoute,
+  parsePlanRoute,
+  parsePromotionRoute,
+  PLAN_LIST_PATH,
+  promotionListPath,
+} from "../nav";
+import AccountSecurity from "./AccountSecurity";
+import AuditLog from "./AuditLog";
+import LoginDevices from "./LoginDevices";
 import Domains from "./Domains";
 import { PANEL_BASE, stripPanelBase } from "./panelBase";
 import Customers from "./Customers";
 import GatewayEditor from "./GatewayEditor";
 import GatewaysList from "./GatewaysList";
 import Marketing from "./Marketing";
+import MarketingReport from "./MarketingReport";
 import Orders from "./Orders";
-import Plans from "./Plans";
-import Promotions from "./Promotions";
+import Overview from "./Overview";
+import PlanEditor from "./PlanEditor";
+import PlansList from "./PlansList";
+import PromotionDetail from "./PromotionDetail";
+import PromotionEditor from "./PromotionEditor";
+import PromotionsList from "./PromotionsList";
 import Settings from "./Settings";
 import Site from "./Site";
 import AppPage from "./App";
@@ -94,7 +112,16 @@ const NAV: NavItem[] = [
       { key: "/marketing/report", href: "/marketing/report", label: "营销报表" },
     ],
   },
-  { key: "/settings", href: "/settings", label: "设置", icon: <SettingOutlined /> },
+  {
+    key: "/settings-group",
+    label: "设置",
+    icon: <SettingOutlined />,
+    children: [
+      { key: "/settings", href: "/settings", label: "系统设置" },
+      { key: "/settings/security", href: "/settings/security", label: "账号安全" },
+      { key: "/settings/audit", href: "/settings/audit", label: "审计日志" },
+    ],
+  },
 ];
 
 /** 所有可点节点（分组本身不可点）——面包屑、选中态、手机 Tab 都靠它 */
@@ -113,7 +140,7 @@ const MENU_ITEMS = NAV.map((n) =>
 );
 
 /** 营销分组默认展开：分类存在的意义是“一眼看全”，不该先让人再点一次 */
-const DEFAULT_OPEN_KEYS = ["/marketing", "/payments"];
+const DEFAULT_OPEN_KEYS = ["/marketing", "/payments", "/settings-group"];
 
 /**
  * 旧地址 → 新地址。支付拆成二级菜单后，早期收藏的 `/gateways` 仍要能打开，
@@ -129,10 +156,6 @@ const LEGACY_PATHS: Record<string, string> = {
  * 其余导航全部进左上角抽屉 —— 以后加功能不用再挤这里。
  */
 const MOBILE_TABS = NAV.filter((n): n is NavItem & { href: string } => Boolean(n.href)).slice(0, 3);
-
-const PLACEHOLDERS: Record<string, string> = {
-  "/": "今日注册 / 今日收入 / 待处理订单 / 即将到期客户 —— 数据来自订单与 cf-api 客户镜像。",
-};
 
 /**
  * 面板的实际挂载前缀：默认空（入口就是 `/`）；自托管把官网放在根路径时，后台
@@ -196,8 +219,54 @@ export default function Shell({
   const isMobile = useIsMobile();
   const { token } = antdTheme.useToken();
   const gatewayRoute = parseGatewayRoute(path);
+  const planRoute = parsePlanRoute(path);
+  const promotionRoute = parsePromotionRoute(path);
   const current =
-    LEAVES.find((item) => item.href === path || path.startsWith(item.href + "/")) ?? LEAVES[0]!;
+    LEAVES.find((item) => item.href === path) ??
+    LEAVES.filter((item) => path.startsWith(item.href + "/")).sort(
+      (a, b) => b.href.length - a.href.length,
+    )[0] ??
+    LEAVES[0]!;
+
+  /** 列表页 → 编辑页的「返回」面包屑项 */
+  const listCrumbLink = (label: string, href: string) => (
+    <a
+      href={PANEL_BASE + href}
+      onClick={(e) => {
+        e.preventDefault();
+        navigate(href);
+      }}
+    >
+      {label}
+    </a>
+  );
+
+  const crumbs =
+    gatewayRoute && gatewayRoute.kind !== "list"
+      ? [
+          { title: "控制台" },
+          { title: listCrumbLink("支付网关", GATEWAY_LIST_PATH) },
+          { title: gatewayRoute.kind === "new" ? "新增" : "编辑" },
+        ]
+      : planRoute && planRoute.kind !== "list"
+        ? [
+            { title: "控制台" },
+            { title: listCrumbLink("套餐", PLAN_LIST_PATH) },
+            { title: planRoute.kind === "new" ? "新增" : "编辑" },
+          ]
+        : promotionRoute && promotionRoute.mode !== "list"
+          ? [
+              { title: "控制台" },
+              { title: listCrumbLink(current.label, promotionListPath(promotionRoute.kind)) },
+              { title: promotionRoute.mode === "new" ? "新增" : promotionRoute.mode === "detail" ? "详情" : "编辑" },
+            ]
+          : path === "/settings/security/devices"
+            ? [
+                { title: "控制台" },
+                { title: listCrumbLink("账号安全", "/settings/security") },
+                { title: "登录设备" },
+              ]
+            : [{ title: "控制台" }, { title: current.label }];
 
   async function logout() {
     await api.logout().catch(() => undefined);
@@ -205,14 +274,26 @@ export default function Shell({
   }
 
   const page =
-    path === "/settings" ? (
-      <Settings me={me} onMeChanged={onMeChanged} />
+    path === "/" ? (
+      <Overview />
+    ) : path === "/settings" ? (
+      <Settings me={me} />
+    ) : path === "/settings/security" ? (
+      <AccountSecurity me={me} onMeChanged={onMeChanged} />
+    ) : path === "/settings/security/devices" ? (
+      <LoginDevices />
+    ) : path === "/settings/audit" ? (
+      <AuditLog />
     ) : path === "/customers" ? (
       <Customers />
     ) : path === "/orders" ? (
       <Orders />
-    ) : path === "/plans" ? (
-      <Plans />
+    ) : planRoute?.kind === "list" ? (
+      <PlansList />
+    ) : planRoute?.kind === "new" ? (
+      <PlanEditor mode="new" />
+    ) : planRoute?.kind === "edit" ? (
+      <PlanEditor mode="edit" id={planRoute.id} />
     ) : path === "/site" ? (
       <Site />
     ) : path === "/app" ? (
@@ -229,25 +310,18 @@ export default function Shell({
       <Stores />
     ) : path === "/marketing/overview" ? (
       <Marketing />
-    ) : path === "/marketing/coupons" ? (
-      <Promotions kind="coupon" />
-    ) : path === "/marketing/referrals" ? (
-      <Promotions kind="referral" />
-    ) : path === "/marketing/gifts" ? (
-      <Promotions kind="gift" />
+    ) : promotionRoute?.mode === "list" ? (
+      <PromotionsList kind={promotionRoute.kind} />
+    ) : promotionRoute?.mode === "new" ? (
+      <PromotionEditor kind={promotionRoute.kind} mode="new" />
+    ) : promotionRoute?.mode === "detail" ? (
+      <PromotionDetail kind={promotionRoute.kind} id={promotionRoute.id} />
+    ) : promotionRoute?.mode === "edit" ? (
+      <PromotionEditor kind={promotionRoute.kind} mode="edit" id={promotionRoute.id} />
     ) : path === "/marketing/report" ? (
-      <ComingSoon
-        title="营销报表"
-        stage="P3（核销台账已有，只差聚合）"
-        intro="哪个活动在赚钱、哪个在烧钱。没有这张表，促销就是盲投。"
-        bullets={[
-          "按活动看：核销次数、带动订单数、实收金额、让利金额",
-          "新客占比 / 续费占比（按订单发生时该客户有没有付过钱判定）",
-          "退款把核销标记为作废，名额是否返还由活动配置决定",
-        ]}
-      />
+      <MarketingReport />
     ) : (
-      <Placeholder title={current.label} hint={PLACEHOLDERS[path] ?? "待实现"} />
+      <Placeholder title={current.label} hint="待实现" />
     );
 
   return (
@@ -257,25 +331,29 @@ export default function Shell({
         <Layout.Sider
           width={208}
           theme="dark"
-          style={{ position: "sticky", top: 0, height: "100vh" }}
+          style={{ position: "sticky", top: 0, height: "100vh", overflow: "hidden" }}
         >
-          <Brand />
-          <Menu
-            theme="dark"
-            mode="inline"
-            selectedKeys={[current.key]}
-            defaultOpenKeys={DEFAULT_OPEN_KEYS}
-            items={MENU_ITEMS}
-            onClick={({ key }) => navigate(key)}
-            style={{ borderInlineEnd: "none" }}
-          />
-          <div style={{ position: "absolute", bottom: 16, left: 16, right: 16 }}>
-            <Tag
-              color={me.mail_ready ? "success" : "warning"}
-              style={{ width: "100%", textAlign: "center", marginInlineEnd: 0 }}
-            >
-              {me.mail_ready ? "邮件通道已就绪" : "邮件通道未配置"}
-            </Tag>
+          <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>
+            <Brand />
+            <div style={{ flex: 1, minHeight: 0, overflowY: "auto" }}>
+              <Menu
+                theme="dark"
+                mode="inline"
+                selectedKeys={[current.key]}
+                defaultOpenKeys={DEFAULT_OPEN_KEYS}
+                items={MENU_ITEMS}
+                onClick={({ key }) => navigate(key)}
+                style={{ borderInlineEnd: "none" }}
+              />
+            </div>
+            <div style={{ padding: "0 16px 16px", flexShrink: 0 }}>
+              <Tag
+                color={me.mail_ready ? "success" : "warning"}
+                style={{ width: "100%", textAlign: "center", marginInlineEnd: 0 }}
+              >
+                {me.mail_ready ? "邮件通道已就绪" : "邮件通道未配置"}
+              </Tag>
+            </div>
           </div>
         </Layout.Sider>
       )}
@@ -306,41 +384,24 @@ export default function Shell({
               </Typography.Text>
             </div>
           ) : (
-            <Breadcrumb
-              items={[
-                { title: "控制台" },
-                ...(gatewayRoute && gatewayRoute.kind !== "list"
-                  ? [
-                      {
-                        title: (
-                          <a
-                            href={PANEL_BASE + GATEWAY_LIST_PATH}
-                            onClick={(e) => {
-                              e.preventDefault();
-                              navigate(GATEWAY_LIST_PATH);
-                            }}
-                          >
-                            支付网关
-                          </a>
-                        ),
-                      },
-                      { title: gatewayRoute.kind === "new" ? "新增" : "编辑" },
-                    ]
-                  : [{ title: current.label }]),
-              ]}
-              style={{ fontSize: 13 }}
-            />
+            <Breadcrumb items={crumbs} style={{ fontSize: 13 }} />
           )}
 
           <Dropdown
             placement="bottomRight"
             menu={{
               items: [
-                { key: "settings", icon: <SettingOutlined />, label: "设置" },
+                {
+                  key: "/settings/security",
+                  icon: <SafetyCertificateOutlined />,
+                  label: "账号安全",
+                },
+                { key: "/settings", icon: <SettingOutlined />, label: "系统设置" },
                 { type: "divider" },
                 { key: "logout", icon: <LogoutOutlined />, label: "退出登录", danger: true },
               ],
-              onClick: ({ key }) => (key === "logout" ? void logout() : navigate("/settings")),
+              onClick: ({ key }) =>
+                key === "logout" ? void logout() : navigate(key),
             }}
           >
             <div style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
@@ -450,7 +511,12 @@ export default function Shell({
         onClose={() => setDrawerOpen(false)}
         width={260}
         title={<Brand />}
-        styles={{ header: { padding: 0, borderBottom: "none" }, body: { padding: 0 } }}
+        styles={{
+          // Brand 是深色侧栏用的白字/白标，抽屉标题栏也要跟着用深色底，否则看不见。
+          // 色值与 `antd-theme.ts` 的 `Layout.siderBg` 一致。
+          header: { padding: 0, borderBottom: "none", background: "#1b2337" },
+          body: { padding: 0 },
+        }}
       >
         <Menu
           mode="inline"
@@ -483,21 +549,8 @@ export default function Shell({
 function Brand() {
   return (
     <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "18px 20px 22px" }}>
-      <span
-        style={{
-          width: 28,
-          height: 28,
-          borderRadius: 8,
-          display: "grid",
-          placeItems: "center",
-          color: "#fff",
-          fontWeight: 700,
-          fontSize: 12,
-          background: "linear-gradient(135deg, #6d4aff, #b06bff)",
-        }}
-      >
-        CV
-      </span>
+      {/* 与 cf-dashboard 同一枚品牌标（深色底用白色变体）；装饰性，名称由右侧文字承担 */}
+      <img src={brandMarkUrl} width={28} height={28} alt="" style={{ display: "block" }} />
       <span style={{ color: "#fff", fontWeight: 600, fontSize: 15, lineHeight: 1.2 }}>
         Clever VPN
         <span style={{ display: "block", fontSize: 11, fontWeight: 400, color: "#8b96ac" }}>

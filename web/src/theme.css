@@ -311,6 +311,17 @@ input[type="checkbox"] { width: 14px; height: 14px; accent-color: var(--brand); 
 .grid label { display: flex; flex-direction: column; gap: 4px; font-size: var(--fs-xs); color: var(--text-dim); }
 .grid label.checkbox { flex-direction: row; align-items: center; gap: 6px; color: var(--text); font-size: var(--fs-sm); }
 
+/* 编辑页表单（套餐等）：比 .grid 更宽，避免 4 列挤在一起；错误直接跟在字段下 */
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: var(--sp-3);
+  margin-top: var(--sp-3);
+}
+.form-error { color: var(--danger); font-size: var(--fs-xs); margin-top: 2px; }
+/* 表单里成段的提示/告示不要挤在某一格里 */
+.form-grid > .hint, .form-grid > .notice { grid-column: 1 / -1; }
+
 /* ── 表格 ───────────────────────────────────────────── */
 table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: var(--fs-sm); }
 th, td {
@@ -327,6 +338,18 @@ tbody tr:last-child td { border-bottom: 0; }
 .table-wrap table { min-width: 780px; }
 .table-wrap td:first-child { min-width: 200px; }
 .table-wrap td:not(.wrap), .table-wrap th { white-space: nowrap; }
+
+/* antd Table 设了 scroll.x 时会渲染一个"测量行"（里面是 th 克隆）。上面的全局
+   th/td 行高、边框、字号会把它撑成一条空行，所以这里显式归零（它只用于测量）。 */
+.ant-table-measure-row,
+.ant-table-measure-row > th,
+.ant-table-measure-row > td {
+  height: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  font-size: 0 !important;
+  line-height: 0 !important;
+}
 
 /* ── 标签 / 状态 ─────────────────────────────────────── */
 .tag {

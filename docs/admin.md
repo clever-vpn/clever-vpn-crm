@@ -12,7 +12,7 @@
 |---|---|---|
 | `/` | **管理后台入口**（React + Vite SPA，产物落在 `web/dist/admin/`）；配了 `SITE_URL` 的自托管则 302 到官网，后台改挂 `/admin/` | Cookie 会话 |
 | `/admin`, `/admin/*` | 302 到上面的规范路径（`/admin/plans` → `/plans`）。**真文件**（`/admin/assets/*`）不受影响 | 公开 |
-| `/plans`, `/settings` … | SPA 深链接，回落 `admin/index.html`，前端按 pathname 选页 | Cookie 会话 |
+| `/plans`, `/settings`, `/settings/security`, `/settings/audit` … | SPA 深链接，回落 `admin/index.html`，前端按 pathname 选页 | Cookie 会话 |
 | `/api/admin/*` | 管理后台 API | Cookie 会话（`/bootstrap`、`/setup`、`/login*` 公开） |
 | `/api/app/v1/*` | App 与静态站共用的接口（契约在 `clever-vpn-docs`） | Bearer 或 Cookie |
 
@@ -35,6 +35,20 @@ CRM 也不必应付各家浏览器的第三方 Cookie 政策。代价是登录�
 > 白名单的唯一效果是"站点绑了新域名就读不到数据"。租户绑自定义域名时**不用改任何配置**。
 
 
+### 1.1 设置页组织
+
+侧栏「设置」是分组，分三个页面，不再把所有内容堆在 `/settings`：
+
+| 路径 | 页面 | 放什么 |
+|---|---|---|
+| `/settings` | 系统设置 | 邮件发送、每日发信配额、CF API 对接、实例 ID（高级） |
+| `/settings/security` | 账号安全 | 修改密码、两步验证 + 登录设备摘要 |
+| `/settings/security/devices` | 登录设备 | 账号安全摘要的详情页：完整会话列表、踢出、退出其它设备；不进侧栏 |
+| `/settings/audit` | 审计日志 | 只读的管理员操作记录，可刷新、选最近 50/100/200 条 |
+
+账号安全也可从头像菜单直接进入。密码、2FA、会话属于“人”的安全操作，不是租户系统配置；
+审计日志属于排查/追责入口，不是设置项。
+
 ## 2. 认证
 
 - **一个账号**：`admin_users` 只有一行。需要多人时加 `role` 列即可（additive 迁移）。
@@ -51,8 +65,10 @@ CRM 也不必应付各家浏览器的第三方 Cookie 政策。代价是登录�
   能力由 `GET /api/admin/bootstrap` 的 `methods` 上报，前端**不显示不可用的方式**。
   开发环境（`ENVIRONMENT != production`）验证码直接回显，不需要配邮件。
 - **2FA（可选）**：TOTP（RFC 6238，SHA1/6 位/30 秒），绑定返回 secret 与
-  `otpauth://` 链接（手动输入到认证器）。开启后登录分两步：密码 → `crm_admin_pending`
-  （5 分钟挑战）→ 6 位验证码。
+  `otpauth://` URI；前端用 URI **在浏览器本地生成二维码**，并保留可复制的 secret
+  作为手动输入兜底，不展示原始 URI、不把 URI 发给第三方。开启后登录分两步：
+  密码 → `crm_admin_pending`（5 分钟挑战）→ 6 位验证码。
+  关闭 2FA 必须同时提供当前密码和当前 TOTP；只验密码等于第二因素可被密码绕过。
   **邮箱验证码登录也必须过这一步** —— 否则邮箱认证就成了绕过 2FA 的后门。
 - **改密码**：可以用当前密码，也可以改用**发到当前绑定邮箱的验证码**（忘了旧密码时用）。
   改邮箱只能靠当前密码（验证码不能改邮箱，否则验证码=全权）。
@@ -168,8 +184,10 @@ console.log(`pbkdf2$sha256$50000$${b64(salt)}$${b64(bits)}`);' '新密码'
 | DELETE | `/api/admin/sessions/:sid` | 吊销指定会话 |
 | POST | `/api/admin/2fa/enroll` | 返回 `{secret, uri}` |
 | POST | `/api/admin/2fa/activate` | `{code}` 启用 |
-| POST | `/api/admin/2fa/disable` | `{password}` 关闭 |
+| POST | `/api/admin/2fa/disable` | `{password, code}`；必须同时验证密码和当前 TOTP 后关闭 |
 | GET | `/api/admin/audit?limit=50` | 审计日志（最多 200 条） |
+| GET | `/api/admin/overview?since&until` | 概览聚合（客户/订阅/订单计数 + 最近订单 + 即将到期），口径见 §5.1 |
+| GET | `/api/admin/marketing/report?since&until` | 营销报表：按活动聚合使用/领取 / 带动订单 / 实收 / 让利 / 新客 / 续费，口径见 §5.2 |
 | * | `/api/admin/plans*` | 套餐设计器（CRUD / 发布 / 下线 / 预览），见 [plans.md](plans.md)  |
 | GET/POST/POST/DELETE | `/api/admin/domains*` | 自定义域名（品牌网站 / 后台）：列表/绑定/解绑转发 cf-api；`POST /:hostname/check` 在 CRM 本地做 NS/DNS/HEAD 检查，见 [site-storage.md](site-storage.md) §5 |
 | GET/POST | `/api/admin/customers` | 客户列表 / 建客户（本地联调与补单用） |
@@ -177,6 +195,28 @@ console.log(`pbkdf2$sha256$50000$${b64(salt)}$${b64(bits)}`);' '新密码'
 | POST | `/api/admin/subscriptions/settle` | 跑一轮额度结算（**默认 dry-run**；线上由 cron 每小时跑） |
 | GET | `/api/admin/platform/lines` | 线路目录（只读直通 cf-api，不落库）；读不到时 502/400 + 可操作说明 |
 | POST | `/api/admin/customers/:id/lines` | 改这个客户的可用线路 `{line_ids, reason}`（`[]` = 全部），写订阅快照并投影到 cf-api |
+
+### 5.1 概览口径（`GET /api/admin/overview`）
+
+- `since` / `until` 是 ISO-8601。**「今日」由前端按浏览器本地时区**算出（本地 00:00 → 次日 00:00）后传入；
+  不传则退回 UTC 当天 00:00 → 现在。服务端只按窗口聚合，不猜时区。
+- 收入 = 窗口内 `orders.amount_minor`（按 `paid_at`）− 窗口内 `refunds.amount_minor`
+  （按 `refunds.at`，`status='done'`）；排除 `source in (mock, test, sandbox)`；
+  **不含渠道手续费**（CRM 没有费率数据）。
+- 有效订阅 = `platform_subscriptions` 总数 − 冻结 − 已到期 − 流量耗尽。口径与
+  `src/plans/subscription.ts` 的 `statusOf()` 一致（SQL 分类只是同样的判定顺序），改口径必须两边一起改。
+- 「即将到期」= 未来 7 天内到期、且 `statusOf()` 判为 `active` 的订阅 —— 冻结/流量耗尽的不提醒续费。
+
+### 5.2 营销报表口径（`GET /api/admin/marketing/report`）
+
+- 时间窗按 `redemptions.settled_at`；`since/until` 同样是 ISO，前端按浏览器本地时区算好；
+  不传默认近 30 天。
+- 只包含 `active` / `ended` 活动，草稿不出现。
+- 使用/领取 = 窗口内已结算的核销行（优惠券/邀请 = 首单券使用，礼包 = 领取；礼包行 `order_id IS NULL`）。
+- 实收 = `orders.amount_minor - orders.refunded_minor`；让利 = `redemptions.discount_minor`。
+- **退款不撤销使用/领取与让利**，只冲减实收；不追回推荐礼包。
+- 新客 / 续费：订单支付时此前是否付过钱（金额 > 0，状态含 refunded，排除 mock/test/sandbox）。
+- 邀请只统计被邀请人的首单优惠券；推荐礼包不折金额。礼包没有订单，新客/续费占比为 `null`。
 
 ## 6. 审计
 
@@ -197,6 +237,4 @@ npm test           # 单测（Node）+ 集成测试（workerd），见 local-dev
 
 ## 8. 尚未实现
 
-- 业务页面（客户 / 订单 / 套餐）：目前是占位卡片。
 - 官网内容：不在本仓库构建产物里，见 `site-template/`（独立部署）。
-- App 接口 `/api/app/v1/*`（登录/套餐/下单/取码），契约见 `clever-vpn-docs`。

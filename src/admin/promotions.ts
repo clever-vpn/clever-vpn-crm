@@ -61,6 +61,8 @@ function validate(input: Record<string, unknown>): { ok: true; value: PromotionI
 
   const kind = str(input.kind) || "coupon";
   if (!["coupon", "gift", "referral"].includes(kind)) errors.push("kind 只能是 coupon / gift / referral");
+  /** 邀请只有"被邀请人首单优惠券 + 推荐人推荐礼包"；人群/范围/时间/名额/被邀请人礼包都不再生效 */
+  const isReferral = kind === "referral";
 
   // v18：码不再手填（由 `POST /promotions/{id}/codes` 生成）。
   // `auto_apply` 只对优惠券有意义：不用码、打开就生效。
@@ -107,8 +109,6 @@ function validate(input: Record<string, unknown>): { ok: true; value: PromotionI
     : num(input.cooldown_hours);
   if (cooldownHours !== null && !(cooldownHours >= 0)) errors.push("cooldown_hours 不能为负");
 
-  // 载体套餐：只对礼包有意义。**必须是 hidden** —— 这条要查库，放在 handle() 里校验
-
   const minSubtotal = num(input.min_subtotal_minor) ?? 0;
   if (minSubtotal < 0) errors.push("min_subtotal_minor 不能为负");
 
@@ -148,15 +148,8 @@ function validate(input: Record<string, unknown>): { ok: true; value: PromotionI
   if (kind === "referral" && rewardType !== "none" && !(rewardValue > 0)) {
     errors.push("推荐人奖励必须 > 0（days 或 gb）");
   }
-  // 被邀请人同样只送**权益**（不打折）：折扣会变成"用户没动手、金额就变了"（契约 §2.9.3）
-  const refereeRewardType = str(input.referee_reward_type) || "none";
-  if (!["days", "gb", "none"].includes(refereeRewardType)) {
-    errors.push("referee_reward_type 只能是 days / gb / none");
-  }
-  const refereeRewardValue = num(input.referee_reward_value) ?? 0;
-  if (kind === "referral" && refereeRewardType !== "none" && !(refereeRewardValue > 0)) {
-    errors.push("被邀请人奖励必须 > 0（days 或 gb）");
-  }
+  // 被邀请人的奖励 = 首单优惠券（benefit_*），不再另发推荐礼包。
+  // 老数据里残留的 referee_reward_* 一律忽略并清空。
 
   // ── 站内展示（契约 §2.9.3，v19）──
   // 自动券没有码、没有入口，定价页是它**唯一**的曝光位：不写角标等于隐形券。
@@ -164,11 +157,15 @@ function validate(input: Record<string, unknown>): { ok: true; value: PromotionI
   if (autoApply && !badgeLabel) {
     errors.push("自动生效的券必须有角标文案（用户只能通过它在定价页看到这个活动）");
   }
+  if (isReferral && !badgeLabel) {
+    errors.push("邀请活动必须有角标文案（被邀请人在定价页/结账页靠它认出邀请优惠）");
+  }
   // **自动券必然上墙**（契约 §2.9.3）：价格变了必须同时给出"凭什么"，否则就是暗改价。
   // 所以券没有"隐藏但仍生效"这种状态 —— 租户想停就结束活动。
   // 凭码券不进定价页（站外分发）；礼包按租户选：勾着 = 够格的人都看得到货架，
   // 不勾 = 只出现在被点名那位客户的货架上（`audience='specific'`，见 gift.ts）。
-  const visible = kind === "gift" ? input.visible !== false : kind === "coupon" && autoApply;
+  // 邀请不是货架活动；visible 对它没有意义，恒为 1
+  const visible = isReferral ? true : kind === "gift" ? input.visible !== false : kind === "coupon" && autoApply;
 
   if (errors.length) return { ok: false, errors };
 
@@ -179,27 +176,31 @@ function validate(input: Record<string, unknown>): { ok: true; value: PromotionI
       name,
       kind: kind as Promotion["kind"],
       benefit_type: benefitType as Promotion["benefit_type"],
+      // 礼包不打折；邀请的 benefit_* 是**被邀请人首单折扣**
       benefit_value: kind === "gift" ? 0 : Math.round(benefitValue),
-      min_subtotal_minor: Math.round(minSubtotal),
-      limit_plan_kinds: kinds as Promotion["limit_plan_kinds"],
-      limit_plan_ids: ids,
-      rewards,
-      notify,
-      audience: audience as Promotion["audience"],
-      audience_days: audience === "expiring" ? Math.round(audienceDays ?? 7) : null,
-      cooldown_hours: cooldownHours === null ? null : Math.round(cooldownHours),
-      new_user_within_days: num(input.new_user_within_days),
-      starts_at: startsAt,
-      ends_at: endsAt,
-      max_uses: maxUses === null ? null : Math.round(maxUses),
+      min_subtotal_minor: isReferral ? 0 : Math.round(minSubtotal),
+      limit_plan_kinds: isReferral ? [] : (kinds as Promotion["limit_plan_kinds"]),
+      limit_plan_ids: isReferral ? [] : ids,
+      rewards: isReferral ? { days: 0, gb: 0 } : rewards,
+      notify: isReferral ? false : notify,
+      audience: isReferral ? "new" : (audience as Promotion["audience"]),
+      audience_days: isReferral
+        ? null
+        : audience === "expiring"
+          ? Math.round(audienceDays ?? 7)
+          : null,
+      cooldown_hours: isReferral ? null : cooldownHours === null ? null : Math.round(cooldownHours),
+      new_user_within_days: isReferral ? null : num(input.new_user_within_days),
+      starts_at: isReferral ? null : startsAt,
+      ends_at: isReferral ? null : endsAt,
+      max_uses: isReferral ? null : maxUses === null ? null : Math.round(maxUses),
       max_uses_per_customer: Math.round(perCustomer),
       badge_label: badgeLabel,
       visible: visible ? 1 : 0,
       referrer_reward_type: kind === "referral" ? rewardType : null,
       referrer_reward_value: kind === "referral" && rewardType !== "none" ? rewardValue : null,
-      referee_reward_type: kind === "referral" ? refereeRewardType : null,
-      referee_reward_value:
-        kind === "referral" && refereeRewardType !== "none" ? refereeRewardValue : null,
+      referee_reward_type: null,
+      referee_reward_value: null,
     },
   };
 }
@@ -288,6 +289,12 @@ function view(
   row: PromotionRow,
   uses?: number,
   codeStats?: { codes: number; active: number; capacity: number | null },
+  referralStats?: {
+    bound: number;
+    first_paid: number;
+    gifts_pending: number;
+    gifts_claimed: number;
+  },
 ): Record<string, unknown> {
   const promo = rowToPromotion(row);
   return {
@@ -322,19 +329,18 @@ function view(
     status: promo.status,
     ...(uses === undefined ? {} : { uses }),
     ...(codeStats ? { code_stats: codeStats } : {}),
+    ...(referralStats ? { referral_stats: referralStats } : {}),
   };
 }
 
 
 
 /**
- * 编辑锁定（契约 §2.9.7）：**码一旦生成，规则就在外面流通了**。
+ * **兼容旧流程**的码锁：旧版本允许"创建即发码"，所以草稿里可能已经有码。
+ * 新流程（发布后才能发码）下，草稿永远没有码，发布即冻结整个规则；
+ * PATCH 已经只对草稿开放，这个检查只用于保护历史数据里的承诺。
  *
- * 500 个渠道码里可能只用了 3 个，但另外 497 个在用户手里 ——
- * 这时候改力度/范围/载体套餐，等于单方面改承诺。
- *
- * 可以改的：名称、角标、公开展示、人群、冷却、结束时间、名额调大。
- * 全部作废之后自动解锁（外面没有流通的码了）。
+ * （`cooldown_hours` 列保留但界面已撤掉：每人固定 1 次时它永不触发。）
  */
 const LOCKED_LABELS: [keyof Promotion, string][] = [
   ["kind", "类型"],
@@ -423,9 +429,50 @@ export async function handleAdminPromotions(
       ]),
     );
 
+    // 邀请效果：已邀请 / 已首单 / 推荐礼包待领/已领
+    const referralRows = await env.DB.prepare(
+      `SELECT promotion_id,
+              COUNT(*) AS bound,
+              SUM(CASE WHEN rewarded_at IS NOT NULL THEN 1 ELSE 0 END) AS first_paid
+         FROM referrals WHERE promotion_id IS NOT NULL GROUP BY promotion_id`,
+    ).all<{ promotion_id: number; bound: number; first_paid: number }>();
+    const giftRows = await env.DB.prepare(
+      `SELECT f.promotion_id,
+              SUM(CASE WHEN r.state IN ('pending', 'claiming') THEN 1 ELSE 0 END) AS pending,
+              SUM(CASE WHEN r.state = 'claimed' THEN 1 ELSE 0 END) AS claimed
+         FROM referral_rewards r JOIN referrals f ON f.id = r.referral_id
+        WHERE r.role = 'referrer' AND f.promotion_id IS NOT NULL
+        GROUP BY f.promotion_id`,
+    ).all<{ promotion_id: number; pending: number; claimed: number }>();
+    const giftsById = new Map(
+      (giftRows.results ?? []).map((r) => [
+        r.promotion_id,
+        { pending: Number(r.pending), claimed: Number(r.claimed) },
+      ]),
+    );
+    const referralById = new Map(
+      (referralRows.results ?? []).map((r) => {
+        const gifts = giftsById.get(r.promotion_id) ?? { pending: 0, claimed: 0 };
+        return [
+          r.promotion_id,
+          {
+            bound: Number(r.bound),
+            first_paid: Number(r.first_paid),
+            gifts_pending: gifts.pending,
+            gifts_claimed: gifts.claimed,
+          },
+        ];
+      }),
+    );
+
     return json({
       promotions: (rows.results ?? []).map((row) =>
-        view(row, byId.get(row.id) ?? 0, codesById.get(row.id) ?? { codes: 0, active: 0, capacity: 0 }),
+        view(
+          row,
+          byId.get(row.id) ?? 0,
+          codesById.get(row.id) ?? { codes: 0, active: 0, capacity: 0 },
+          referralById.get(row.id),
+        ),
       ),
     });
   }
@@ -453,14 +500,23 @@ export async function handleAdminPromotions(
       .bind(id)
       .first<PromotionRow>();
     if (!row) return fail(404, "promotion_not_found");
+    // 发布会把规则冻结：之后只能结束 / 延期 / 加名额 / 管理券码 / 复制为新草稿。
+    if (row.status !== "draft") {
+      return fail(
+        409,
+        "promotion_published",
+        "已经发布了，规则不能改；要调整请复制为新草稿",
+      );
+    }
     const result = validate({ ...view(row), ...(await readBody(request)) });
     if (!result.ok) return json({ error: "invalid_promotion", errors: result.errors }, 400);
+    // 兼容旧流程：草稿里已经生成过码（新流程不会发生），仍按码锁保护已发出的承诺
     const locked = await lockedFields(env, id, rowToPromotion(row), result.value);
     if (locked.length) {
       return fail(
         409,
         "promotion_locked",
-        `已经发出码了，不能再改：${locked.join("、")}。要改请先作废这些码，或新建一个活动。`,
+        `这条草稿在旧流程里已经生成过码，不能再改：${locked.join("、")}。要改请复制为新草稿。`,
       );
     }
     await updatePromotion(env, id, result.value);
@@ -474,10 +530,146 @@ export async function handleAdminPromotions(
     return json({ promotion: view(saved as PromotionRow) });
   }
 
+  // ── 复制为新草稿：发布后改规则的唯一入口（不带码、不带核销）──
+  const duplicate = path.match(/^\/promotions\/(\d+)\/duplicate$/);
+  if (method === "POST" && duplicate) {
+    const sourceId = Number(duplicate[1]);
+    const row = await env.DB.prepare(`SELECT ${PROMOTION_COLUMNS} FROM promotions WHERE id = ?`)
+      .bind(sourceId)
+      .first<PromotionRow>();
+    if (!row) return fail(404, "promotion_not_found");
+
+    const source = rowToPromotion(row);
+    const name = `${source.name} 副本`.slice(0, 60);
+    const result = validate({ ...view(row), name });
+    if (!result.ok) return json({ error: "invalid_promotion", errors: result.errors }, 400);
+
+    const id = await insertPromotion(env, result.value, "draft");
+    // 名单属于规则：定向活动把名单一起复制，省得重新点一遍
+    if (result.value.audience === "specific") {
+      await env.DB.prepare(
+        `INSERT OR IGNORE INTO promotion_targets (promotion_id, customer_id, created_at)
+         SELECT ?, customer_id, ? FROM promotion_targets WHERE promotion_id = ?`,
+      )
+        .bind(id, new Date().toISOString(), sourceId)
+        .run();
+    }
+    await audit(env, actor, "promotion_duplicated", String(id), { from: sourceId });
+
+    const saved = await env.DB.prepare(`SELECT ${PROMOTION_COLUMNS} FROM promotions WHERE id = ?`)
+      .bind(id)
+      .first<PromotionRow>();
+    return json({ promotion: view(saved as PromotionRow, 0) }, 201);
+  }
+
+  // ── 延期：发布后唯一允许"变长"的操作，只增不减 ──
+  const extend = path.match(/^\/promotions\/(\d+)\/extend$/);
+  if (method === "POST" && extend) {
+    const id = Number(extend[1]);
+    const row = await env.DB.prepare(`SELECT ${PROMOTION_COLUMNS} FROM promotions WHERE id = ?`)
+      .bind(id)
+      .first<PromotionRow>();
+    if (!row) return fail(404, "promotion_not_found");
+    if (row.status !== "active") return fail(409, "invalid_state", "只有已发布的活动才能延期");
+
+    const body = await readBody(request);
+    const endsAt = typeof body.ends_at === "string" ? body.ends_at : "";
+    if (!endsAt || Number.isNaN(Date.parse(endsAt))) {
+      return fail(400, "invalid_request", "ends_at 必须是合法时间");
+    }
+    if (!row.ends_at) {
+      return fail(
+        409,
+        "invalid_state",
+        "这条活动没有结束时间（长期有效），无法延期；要限定时间请复制为新草稿",
+      );
+    }
+    if (Date.parse(endsAt) <= Date.parse(row.ends_at)) {
+      return fail(400, "invalid_request", "延期只能往后改");
+    }
+
+    await env.DB.prepare(`UPDATE promotions SET ends_at = ?, updated_at = ? WHERE id = ?`)
+      .bind(new Date(endsAt).toISOString(), new Date().toISOString(), id)
+      .run();
+    await audit(env, actor, "promotion_extended", String(id), { ends_at: endsAt });
+    return json({ ok: true });
+  }
+
+  // ── 加名额：礼包的"只增不减"操作（券没有总名额）──
+  const supply = path.match(/^\/promotions\/(\d+)\/supply$/);
+  if (method === "POST" && supply) {
+    const id = Number(supply[1]);
+    const row = await env.DB.prepare(`SELECT ${PROMOTION_COLUMNS} FROM promotions WHERE id = ?`)
+      .bind(id)
+      .first<PromotionRow>();
+    if (!row) return fail(404, "promotion_not_found");
+    if (row.status !== "active") return fail(409, "invalid_state", "只有已发布的活动才能加名额");
+    if (row.kind !== "gift") return fail(409, "invalid_state", "只有礼包有总名额");
+
+    const body = await readBody(request);
+    const next = Number(body.max_uses);
+    if (!Number.isInteger(next) || next < 1) {
+      return fail(400, "invalid_request", "max_uses 必须是 ≥1 的整数");
+    }
+    if (row.max_uses === null) {
+      return fail(409, "invalid_state", "这条礼包名额不限，不需要再加");
+    }
+    if (next <= row.max_uses) {
+      return fail(400, "invalid_request", "名额只能调大，不能调小（要收紧请结束活动）");
+    }
+
+    await env.DB.prepare(`UPDATE promotions SET max_uses = ?, updated_at = ? WHERE id = ?`)
+      .bind(next, new Date().toISOString(), id)
+      .run();
+    await audit(env, actor, "promotion_supplied", String(id), { max_uses: next });
+    return json({ ok: true });
+  }
+
   // ── 上线 / 收工（状态机在这里，PATCH 不碰 status）──
   const publish = path.match(/^\/promotions\/(\d+)\/publish$/);
   if (method === "POST" && publish) {
     const id = Number(publish[1]);
+    // 发布闸门：定向名单 + 礼包人群。名单是单独一步写入的，所以只能放在发布时。
+    const promo = await env.DB.prepare(
+      `SELECT kind, audience FROM promotions WHERE id = ? AND status = 'draft'`,
+    )
+      .bind(id)
+      .first<{ kind: string; audience: string }>();
+    if (promo?.kind === "gift" && promo.audience === "new") {
+      return fail(
+        409,
+        "promotion_gift_audience_new",
+        "礼包只加在已有订阅上：新客没有订阅，领不了。请改人群，或改用免费试用",
+      );
+    }
+    if (promo?.kind === "referral") {
+      // 同一时间只允许一个生效邀请活动：绑定按"当前生效规则"落库，
+      // 多条生效会让"哪条在发奖励"不可解释。已建立的关系仍按原规则发。
+      const other = await env.DB.prepare(
+        `SELECT 1 AS x FROM promotions WHERE kind = 'referral' AND status = 'active' LIMIT 1`,
+      ).first<{ x: number }>();
+      if (other) {
+        return fail(
+          409,
+          "promotion_referral_active",
+          "已有生效的邀请活动；先结束它再发布新的。已建立的关系仍按原规则享受首单折扣和奖励",
+        );
+      }
+    }
+    if (promo?.audience === "specific") {
+      const count = await env.DB.prepare(
+        `SELECT COUNT(*) AS n FROM promotion_targets WHERE promotion_id = ?`,
+      )
+        .bind(id)
+        .first<{ n: number }>();
+      if (!Number(count?.n ?? 0)) {
+        return fail(
+          409,
+          "promotion_targets_empty",
+          "这条活动是「指定客户」，但名单是空的；先选客户再上线",
+        );
+      }
+    }
     const res = await env.DB.prepare(
       `UPDATE promotions SET status = 'active', updated_at = ? WHERE id = ? AND status = 'draft'`,
     )
@@ -564,18 +756,131 @@ export async function handleAdminPromotions(
       return fail(409, "invalid_state", "已经生成过码。先把码全部作废，再删除");
     }
 
+    // 名单是子表：活动删了，名单行不能留成孤儿（否则旧 id 的名单会挂在空活动上）
+    await env.DB.prepare(`DELETE FROM promotion_targets WHERE promotion_id = ?`).bind(id).run();
     await env.DB.prepare(`DELETE FROM promotions WHERE id = ?`).bind(id).run();
     await audit(env, actor, "promotion_deleted", String(id), null);
     return json({ ok: true });
+  }
+
+  // ── 邀请效果：统计 + 最近邀请记录 ──
+  const referrals = path.match(/^\/promotions\/(\d+)\/referrals$/);
+  if (method === "GET" && referrals) {
+    const id = Number(referrals[1]);
+    const promo = await env.DB.prepare(`SELECT kind FROM promotions WHERE id = ?`)
+      .bind(id)
+      .first<{ kind: string }>();
+    if (!promo || promo.kind !== "referral") return fail(404, "promotion_not_found");
+
+    const stats = await env.DB.prepare(
+      `SELECT
+         COUNT(*) AS bound,
+         SUM(CASE WHEN rewarded_at IS NOT NULL THEN 1 ELSE 0 END) AS first_paid
+       FROM referrals WHERE promotion_id = ?`,
+    )
+      .bind(id)
+      .first<{
+        bound: number | null;
+        first_paid: number | null;
+      }>();
+    const gifts = await env.DB.prepare(
+      `SELECT
+         SUM(CASE WHEN r.state IN ('pending', 'claiming') THEN 1 ELSE 0 END) AS pending,
+         SUM(CASE WHEN r.state = 'claimed' THEN 1 ELSE 0 END) AS claimed
+       FROM referral_rewards r JOIN referrals f ON f.id = r.referral_id
+      WHERE f.promotion_id = ? AND r.role = 'referrer'`,
+    )
+      .bind(id)
+      .first<{ pending: number | null; claimed: number | null }>();
+    // 已领权益按**实际到账**算（不限量只收得下天数时，会比配置少）
+    const claimedGifts = await env.DB.prepare(
+      `SELECT r.granted_json FROM referral_rewards r JOIN referrals f ON f.id = r.referral_id
+        WHERE f.promotion_id = ? AND r.role = 'referrer' AND r.state = 'claimed'`,
+    )
+      .bind(id)
+      .all<{ granted_json: string | null }>();
+    let giftDays = 0;
+    let giftGb = 0;
+    for (const row of claimedGifts.results ?? []) {
+      try {
+        const parsed = row.granted_json ? (JSON.parse(row.granted_json) as { days?: number; gb?: number }) : null;
+        giftDays += Number(parsed?.days ?? 0);
+        giftGb += Number(parsed?.gb ?? 0);
+      } catch {
+        // 旧数据坏 JSON 不应让效果页 500
+      }
+    }
+    const used = await env.DB.prepare(
+      `SELECT COUNT(*) AS n FROM redemptions WHERE promotion_id = ? AND settled_at IS NOT NULL`,
+    )
+      .bind(id)
+      .first<{ n: number }>();
+
+    const rows = await env.DB.prepare(
+      `SELECT f.id, f.created_at, f.rewarded_at, f.reward_type, f.reward_value,
+              rc.email AS referee_email, rr.email AS referrer_email,
+              cw.state AS gift_state, cw.claimed_at,
+              EXISTS(
+                SELECT 1 FROM redemptions d
+                 WHERE d.promotion_id = f.promotion_id
+                   AND d.customer_id = f.customer_id
+                   AND d.settled_at IS NOT NULL
+              ) AS discount_used
+         FROM referrals f
+         JOIN customers rc ON rc.id = f.customer_id
+         JOIN customers rr ON rr.id = f.referrer_id
+         LEFT JOIN referral_rewards cw ON cw.referral_id = f.id AND cw.role = 'referrer'
+        WHERE f.promotion_id = ?
+        ORDER BY f.id DESC LIMIT 100`,
+    )
+      .bind(id)
+      .all<{
+        id: number;
+        created_at: string;
+        rewarded_at: string | null;
+        reward_type: string | null;
+        reward_value: number | null;
+        referee_email: string;
+        referrer_email: string;
+        gift_state: string | null;
+        claimed_at: string | null;
+        discount_used: number;
+      }>();
+
+    return json({
+      stats: {
+        bound: Number(stats?.bound ?? 0),
+        first_paid: Number(stats?.first_paid ?? 0),
+        discount_used: Number(used?.n ?? 0),
+        gifts_pending: Number(gifts?.pending ?? 0),
+        gifts_claimed: Number(gifts?.claimed ?? 0),
+        gift_days: giftDays,
+        gift_gb: giftGb,
+      },
+      rows: (rows.results ?? []).map((r) => ({
+        id: r.id,
+        created_at: r.created_at,
+        rewarded_at: r.rewarded_at,
+        gift_type: r.reward_type,
+        gift_value: r.reward_value,
+        referee_email: r.referee_email,
+        referrer_email: r.referrer_email,
+        gift_state: r.gift_state,
+        claimed_at: r.claimed_at,
+        discount_used: r.discount_used === 1,
+      })),
+    });
   }
 
   // ── 批次码：生成 / 列表 / 作废（契约 §2.9.7）──
   const codes = path.match(/^\/promotions\/(\d+)\/codes$/);
   if (codes && (method === "GET" || method === "POST")) {
     const id = Number(codes[1]);
-    const exists = await env.DB.prepare(`SELECT kind, auto_apply FROM promotions WHERE id = ?`)
+    const exists = await env.DB.prepare(
+      `SELECT kind, auto_apply, status, visible FROM promotions WHERE id = ?`,
+    )
       .bind(id)
-      .first<{ kind: string; auto_apply: number }>();
+      .first<{ kind: string; auto_apply: number; status: string; visible: number }>();
     if (!exists) return fail(404, "promotion_not_found");
 
     if (method === "GET") {
@@ -589,6 +894,24 @@ export async function handleAdminPromotions(
         409,
         "promotion_auto_apply",
         "这个活动是自动生效的，不需要发码；要给渠道发码请另建一个凭码活动",
+      );
+    }
+
+    // 礼包只有两类：无码（上架）和有码（不上架）。无码礼包不能发码。
+    if (exists.kind === "gift" && exists.visible === 1) {
+      return fail(
+        409,
+        "promotion_no_code_gift",
+        "无码礼包不能发码；要发码请复制为有码礼包",
+      );
+    }
+
+    // 码是发布后的分发手段：草稿期还没有对外承诺，也避免"码先于活动"。
+    if (exists.status !== "active") {
+      return fail(
+        409,
+        "promotion_not_published",
+        exists.status === "ended" ? "活动已结束，不能再生成码" : "发布后才能生成码",
       );
     }
 
@@ -620,6 +943,35 @@ export async function handleAdminPromotions(
     });
     // 数量不够就如实返回（撞码重试有上限，不假装成功）
     return json({ batch_id: batchId, codes: created, requested: count }, 201);
+  }
+
+  // ── 整批作废：码泄露 / 渠道停投时的止损（只作废这个批次里还 active 的码）──
+  const revokeBatch = path.match(/^\/promotions\/(\d+)\/codes\/revoke$/);
+  if (method === "POST" && revokeBatch) {
+    const promotionId = Number(revokeBatch[1]);
+    const exists = await env.DB.prepare(`SELECT 1 AS x FROM promotions WHERE id = ?`)
+      .bind(promotionId)
+      .first<{ x: number }>();
+    if (!exists) return fail(404, "promotion_not_found");
+
+    const body = await readBody(request);
+    const batchId = typeof body.batch_id === "string" ? body.batch_id.trim() : "";
+    if (!batchId) return fail(400, "invalid_request", "batch_id 必填");
+
+    const res = await env.DB.prepare(
+      `UPDATE promotion_codes SET status = 'revoked'
+        WHERE promotion_id = ? AND batch_id = ? AND status = 'active'`,
+    )
+      .bind(promotionId, batchId)
+      .run();
+    const revoked = Number(res.meta.changes ?? 0);
+    if (!revoked) return fail(404, "code_batch_not_found", "这个批次没有可作废的码");
+
+    await audit(env, actor, "promotion_codes_revoked_batch", String(promotionId), {
+      batch_id: batchId,
+      revoked,
+    });
+    return json({ ok: true, revoked });
   }
 
   const oneCode = path.match(/^\/promotions\/(\d+)\/codes\/(\d+)$/);

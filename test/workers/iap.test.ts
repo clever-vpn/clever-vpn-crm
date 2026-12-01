@@ -263,6 +263,42 @@ describe("POST /orders/iap", () => {
     }
   });
 
+  it("hidden 套餐即使有商品 ID 也不能被反查到（不能绕过网页的不可购买）", async () => {
+    await env.DB.prepare(
+      `INSERT INTO plans (id, name, kind, price_minor, currency, licence_limit, term_days,
+         monthly_quota_gb, line_ids, sales_channels, store_product_id, sort_order, status,
+         visibility, created_at, updated_at)
+       VALUES ('p_iap_hidden', '隐藏套餐', 'period', 1500, 'CNY', 1, 30, 100, '[]',
+         '[{"channel":"apple_iap"}]', '{"apple":"p.iap.hidden"}', 9, 'active', 'hidden', ?, ?)`,
+    )
+      .bind(now(), now())
+      .run();
+
+    const stores = installFakeStores({ productId: "p.iap.hidden", accountToken: customerUuid });
+    try {
+      const res = await call("/api/app/v1/orders/iap", {
+        method: "POST",
+        token: TOKEN,
+        body: {
+          platform: "apple",
+          product_id: "p.iap.hidden",
+          receipt: fakeAppleReceipt("2000000888"),
+        },
+      });
+      expect(res.status).toBe(422);
+      expect(((await res.json()) as { error: { code: string } }).error.code).toBe(
+        "product_mismatch",
+      );
+
+      const order = await env.DB.prepare(
+        `SELECT 1 AS x FROM orders WHERE plan_id = 'p_iap_hidden'`,
+      ).first<{ x: number }>();
+      expect(order).toBeNull();
+    } finally {
+      stores.restore();
+    }
+  });
+
   it("Apple 退款通知 ⇒ 订单 refunded、权益被撤销（refund_and_void）", async () => {
     const stores = installFakeStores({
       productId: "p.iap.30d",

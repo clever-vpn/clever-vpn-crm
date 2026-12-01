@@ -8,6 +8,7 @@ import {
   ThunderboltFilled,
 } from "@ant-design/icons";
 import { ApiError, api, type Bootstrap } from "../api";
+import brandMarkUrl from "../assets/brand-mark-white.svg?url";
 import Turnstile from "../Turnstile";
 
 /**
@@ -526,20 +527,13 @@ function BrandWall() {
           background: "radial-gradient(circle, rgba(109,74,255,.45), transparent 62%)",
         }}
       />
-      <div
-        style={{
-          width: 44,
-          height: 44,
-          borderRadius: 12,
-          display: "grid",
-          placeItems: "center",
-          background: "linear-gradient(135deg, #6d4aff, #b06bff)",
-          marginBottom: 22,
-          fontWeight: 700,
-        }}
-      >
-        CV
-      </div>
+      <img
+        src={brandMarkUrl}
+        width={44}
+        height={44}
+        alt=""
+        style={{ display: "block", marginBottom: 22 }}
+      />
       <Typography.Title level={2} style={{ color: "#fff", margin: 0, letterSpacing: -0.5 }}>
         Clever VPN 运营控制台
       </Typography.Title>

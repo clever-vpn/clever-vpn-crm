@@ -1,50 +1,44 @@
 /**
- * 促销编辑器（右侧抽屉）
+ * 促销活动表单内容区（优惠券 / 礼包 / 邀请返利）
+ *
+ * 只做**规则**。码不在这里：规则只回答"自动展示还是凭码使用"，
+ * 批次形状与发放在发布后的「券码」页（`PromotionCodes`）。
  *
  * 三条设计原则：
  *
- * 1. **按类型只渲染相关字段**。优惠券 / 礼包 / 邀请是三种不同的东西，
- *    共用一张表时礼包用户会看到灰掉的「力度」，只会以为程序坏了。
- *
- * 2. **码不让用户看见、更不让手输**。码没有语义，人记不住也抄不对。
- *    只管两件事：**发不发码**、**发几个 / 多少人可用**，码由系统生成。
- *
- * 3. **已经发出去的码 = 承诺**。编辑时实质字段锁死（服务端也会拒），
- *    只留文案 / 人群 / 冷却 / 结束时间这些"不影响已发出的码"的字段。
+ * 1. **概念少、分组少**。优惠券只有四组：优惠内容 / 谁能用 / 用户怎么拿到 / 有效期；
+ *    名称、开始时间、注册时间这些低频项收进「更多设置」。
+ * 2. **解释进 `?`**。页面上不写说明书；计算出来的短句（"用户少付 ¥3.00"）直接显示。
+ * 3. **能推导的不让人填**。名称与角标可留空，保存时由纯函数派生。
  */
-import { useCallback, useEffect, useState } from "react";
+import { useMemo, useState } from "react";
 
-import { api } from "../../api";
+import { Button, Checkbox, Collapse, Radio, Select, Tag, Tooltip } from "antd";
+import { QuestionCircleOutlined } from "@ant-design/icons";
 
-import type { PlanKind, PromotionCodeView, PromotionDraft, PromotionKind, PromotionView } from "../../api";
+import { AUDIENCE_OPTIONS } from "./constants";
+import {
+  PLAN_KINDS,
+  PLAN_KIND_LABELS,
+  PLAN_SCOPE_OPTIONS,
+  RULE_DELIVERY_OPTIONS,
+  audienceOptionsFor,
+  badgePreview,
+  benefitText,
+  derivedName,
+  ruleDeliveryOf,
+} from "./promotion-form";
+import TargetPickerModal from "./TargetPickerModal";
 
-/**
- * 人群选项。`prefix` = 定价页角标前面那句**系统生成、租户改不掉**的限制说明
- * （契约 §2.9.3）。与 `src/promotions/model.ts` 的 `audiencePrefix` 一一对应：
- * 改一边必须改另一边，否则后台预览与用户看到的会不一致。
- */
-export const AUDIENCE_OPTIONS: {
-  value: PromotionView["audience"];
-  label: string;
-  hint: string;
-  prefix: string;
-}[] = [
-  { value: "all", label: "所有人", hint: "不看新老，谁都能用", prefix: "" },
-  { value: "new", label: "新客（还没付过钱）", hint: "付过一次就不再算新客", prefix: "限新用户" },
-  { value: "existing", label: "老客（当前有生效订阅）", hint: "续费 / 加购场景", prefix: "限续费用户" },
-  { value: "expiring", label: "快到期（挽回）", hint: "N 天内到期；每天自动扫描", prefix: "限N天内到期" },
-  { value: "expired", label: "已过期（召回）", hint: "订阅已经结束", prefix: "限订阅已结束" },
-  { value: "specific", label: "指定客户", hint: "只有点名名单里的人能用（**不会公开**）", prefix: "" },
-];
+import type { PlanView } from "../../plan-types";
+import type { PromotionDraft, PromotionKind } from "../../promotion-types";
+import type { PlanScopeMode, PromotionFieldErrors, TargetCustomer } from "./promotion-form";
 
-const PLAN_KINDS: { value: PlanKind; label: string }[] = [
-  { value: "period", label: "周期套餐" },
-  { value: "traffic", label: "流量套餐" },
-  { value: "addon", label: "加购包" },
-];
+const GIFT_DELIVERY_OPTIONS = [
+  { value: "shelf", label: "无码 · 上货架", desc: "够格的人在「我的礼包」里自己领；没有券码。" },
+  { value: "code", label: "有码 · 凭码兑换", desc: "不上货架；发布后在券码页发码，用户凭码兑换。" },
+] as const;
 
-const yuan = (minor: number): string => (minor / 100).toFixed(2);
-const toMinor = (text: string): number => Math.round((Number.parseFloat(text) || 0) * 100);
 const toIso = (local: string): string | null => (local ? new Date(local).toISOString() : null);
 function toLocalInput(iso: string | null): string {
   if (!iso) return "";
@@ -53,659 +47,709 @@ function toLocalInput(iso: string | null): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-const TITLES: Record<PromotionKind, string> = {
-  coupon: "优惠券",
-  gift: "礼包",
-  referral: "邀请活动",
-};
+const yuan = (minor: number): string => (minor / 100).toFixed(2);
+const toMinor = (text: string): number => Math.round((Number.parseFloat(text) || 0) * 100);
 
-/**
- * 发码方式（契约 §2.9.7）。**先选类型，再填数字** —— 两种数字的含义不同：
- *
- *   shared  一个码，多少人可用（默认 100）
- *   unique  一码一人，发多少个码（默认 1）
- *   none    不发码
- */
-export type CodeMode = "none" | "shared" | "unique";
-
-export const CODE_MODE_DEFAULTS: Record<CodeMode, number> = {
-  none: 0,
-  shared: 100,
-  unique: 1,
-};
-
-export function emptyDraft(kind: PromotionKind): PromotionDraft {
-  return {
-    name: "",
-    kind,
-    auto_apply: false,
-    benefit_type: "amount",
-    benefit_value: kind === "gift" ? 0 : 300,
-    min_subtotal_minor: 0,
-    limit_plan_kinds: [],
-    limit_plan_ids: [],
-    rewards: { days: kind === "gift" ? 7 : 0, gb: 0 },
-    // 礼包默认「待领取」：送权益却不告诉用户，等于没送（营销要靠感知）
-
-    notify: true,
-    audience: kind === "referral" ? "new" : kind === "gift" ? "new" : "all",
-    audience_days: null,
-    cooldown_hours: null,
-    new_user_within_days: null,
-    starts_at: null,
-    ends_at: null,
-    max_uses: null,
-    max_uses_per_customer: 1,
-    badge_label: "",
-    visible: true,
-    referrer_reward_type: kind === "referral" ? "days" : null,
-    referrer_reward_value: kind === "referral" ? 7 : null,
-    referee_reward_type: kind === "referral" ? "none" : null,
-    referee_reward_value: kind === "referral" ? 0 : null,
-  };
+/** 解释性文案统一收进 `?`，hover / 点击才展开 */
+function Tip({ children }: { children: React.ReactNode }) {
+  return (
+    <Tooltip title={children}>
+      <QuestionCircleOutlined
+        aria-label="说明"
+        style={{ color: "var(--text-weak)", cursor: "help", fontSize: 12 }}
+      />
+    </Tooltip>
+  );
 }
 
 function Field({
   label,
-  hint,
-  children,
+  tip,
+  error,
+  as = "label",
   locked,
-  lockReason,
+  children,
 }: {
   label: string;
-  hint?: string;
-  children: React.ReactNode;
+  tip?: React.ReactNode;
+  error?: string;
+  /** 多个控件（如 Checkbox.Group）用 div，避免点标签误触第一个控件 */
+  as?: "label" | "div";
+  /** 兼容旧流程：草稿里已有码时降不透明度（原因在顶部统一说一次） */
   locked?: boolean;
-  lockReason?: string;
+  children: React.ReactNode;
 }) {
+  const Wrapper = as;
   return (
-    <label style={{ display: "flex", flexDirection: "column", gap: 4, opacity: locked ? 0.75 : 1 }}>
-      <span style={{ fontSize: 12, color: "var(--text-dim)" }}>{label}</span>
+    <Wrapper className="field" style={{ marginBottom: 0, opacity: locked ? 0.75 : 1 }}>
+      <span
+        style={{
+          display: "inline-flex",
+          alignItems: "center",
+          gap: 4,
+          fontSize: 12,
+          color: "var(--text-dim)",
+        }}
+      >
+        {label}
+        {tip && <Tip>{tip}</Tip>}
+      </span>
       {children}
-      {locked && lockReason ? (
-        <small className="hint" style={{ color: "var(--warn, #b45309)" }}>
-          🔒 {lockReason}
+      {error ? (
+        <small className="form-error" role="alert">
+          {error}
         </small>
-      ) : hint ? (
-        <small className="hint">{hint}</small>
       ) : null}
-    </label>
+    </Wrapper>
   );
 }
 
-function Section({ title, hint, children }: { title: string; hint?: string; children: React.ReactNode }) {
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
-    <section style={{ marginTop: 20 }}>
-      <div style={{ display: "flex", alignItems: "baseline", gap: 8, marginBottom: 8 }}>
-        <h4 style={{ margin: 0 }}>{title}</h4>
-        {hint ? <span className="hint">{hint}</span> : null}
+    <section className="card">
+      <div className="card-head" style={{ marginBottom: 12 }}>
+        <div className="left">
+          <h3 style={{ margin: 0 }}>{title}</h3>
+        </div>
       </div>
-      <div className="grid" style={{ margin: 0 }}>
+      <div className="form-grid" style={{ marginTop: 0 }}>
         {children}
       </div>
     </section>
   );
 }
 
-export interface PromotionFormProps {
+/**
+ * 人群选择 + 定向名单。优惠券 / 礼包共用；邀请只认新客（下拉禁用）。
+ */
+function AudienceFields({
+  kind,
+  draft,
+  patch,
+  targets,
+  onTargetsChange,
+  customers,
+  customersError,
+  targetsError,
+  audienceDaysError,
+  audienceError,
+}: {
+  kind: PromotionKind;
   draft: PromotionDraft;
-  /** 已保存的活动 id；新建时为 null */
-  promotionId: number | null;
-  /** 已生成的码统计（编辑态）；null = 还没查 */
-  codeStats: { codes: number; active: number; capacity: number | null } | null;
-  isNew: boolean;
-  busy: boolean;
-  onChange: (draft: PromotionDraft) => void;
-  onClose: () => void;
-  /** 保存。`codes` 只在新建时有意义：创建后立刻按它生成码 */
-  onSave: (codes: { mode: CodeMode; count: number }) => Promise<void>;
-  /** 码发生变化（生成 / 作废）后通知外层刷新统计 */
-  onCodesChanged: () => void;
+  patch: (p: Partial<PromotionDraft>) => void;
+  targets: TargetCustomer[];
+  onTargetsChange: (targets: TargetCustomer[]) => void;
+  customers: TargetCustomer[] | null;
+  customersError: string | null;
+  targetsError?: string;
+  audienceDaysError?: string;
+  audienceError?: string;
+}) {
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const options = audienceOptionsFor(kind, draft.audience);
+  const current = AUDIENCE_OPTIONS.find((option) => option.value === draft.audience);
+  const sample = targets.slice(0, 2).map((item) => item.email).join("、");
+
+  return (
+    <>
+      <Field
+        label="人群"
+        tip="由服务端判定；未登录的访客不享受任何带个人条件的优惠。"
+        error={audienceError}
+      >
+        <select
+          value={draft.audience}
+          style={{ maxWidth: 360 }}
+          disabled={kind === "referral"}
+          onChange={(e) => {
+            const audience = e.target.value as PromotionDraft["audience"];
+            patch({
+              audience,
+              audience_days: audience === "expiring" ? (draft.audience_days ?? 7) : null,
+            });
+          }}
+        >
+          {options.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+        {current?.hint ? (
+          <small className="hint" style={{ display: "block" }}>
+            {current.hint}
+          </small>
+        ) : null}
+        {kind === "gift" ? (
+          <small className="hint" style={{ display: "block" }}>
+            礼包只加在已有订阅上；没有订阅的人不会出现在货架上。
+          </small>
+        ) : null}
+      </Field>
+
+      {draft.audience === "specific" && (
+        <Field
+          label="客户名单"
+          as="div"
+          tip="名单里的人登录后会在自己的套餐列表看到角标与折后价；其他人看不到，名单也不公开。"
+          error={targetsError}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <Button onClick={() => setPickerOpen(true)}>选择客户</Button>
+            <Tag>{targets.length} 位</Tag>
+            {sample ? (
+              <span className="hint">
+                {sample}
+                {targets.length > 2 ? ` …（+${targets.length - 2}）` : ""}
+              </span>
+            ) : (
+              <span className="hint">还没有选择客户</span>
+            )}
+          </div>
+        </Field>
+      )}
+
+      {draft.audience === "expiring" && (
+        <Field
+          label="N 天内到期"
+          tip="到期前 N 天内可用，每天扫描一次。"
+          error={audienceDaysError}
+        >
+          <input
+            value={draft.audience_days ?? ""}
+            onChange={(e) => patch({ audience_days: e.target.value ? Number(e.target.value) : null })}
+            placeholder="7"
+          />
+        </Field>
+      )}
+
+      <TargetPickerModal
+        open={pickerOpen}
+        customers={customers}
+        error={customersError}
+        value={targets}
+        onCancel={() => setPickerOpen(false)}
+        onConfirm={(next) => {
+          onTargetsChange(next);
+          setPickerOpen(false);
+        }}
+      />
+    </>
+  );
 }
 
-export function PromotionForm({
+function PlanScopeFields({
   draft,
-  promotionId,
+  patch,
+  scopeMode,
+  onScopeModeChange,
+  plans,
+  plansError,
+  locked,
+  error,
+  label = "适用范围",
+  tip = "类型与指定套餐只能二选一；都不选 = 全部套餐。",
+}: {
+  draft: PromotionDraft;
+  patch: (p: Partial<PromotionDraft>) => void;
+  scopeMode: PlanScopeMode;
+  onScopeModeChange: (mode: PlanScopeMode) => void;
+  plans: PlanView[] | null;
+  plansError: string | null;
+  locked: boolean;
+  error?: string;
+  /** 礼包用「适用订阅」：按当前订阅判定，不是购买套餐 */
+  label?: string;
+  tip?: string;
+}) {
+  const planOptions = useMemo(
+    () => (plans ?? []).map((plan) => ({ value: plan.plan_id, label: `${plan.name}（${plan.plan_id}）` })),
+    [plans],
+  );
+
+  return (
+    <Field as="div" label={label} tip={tip} error={error}>
+      <Radio.Group
+        value={scopeMode}
+        disabled={locked}
+        onChange={(e) => {
+          const mode = e.target.value as PlanScopeMode;
+          onScopeModeChange(mode);
+          patch({ limit_plan_kinds: [], limit_plan_ids: [] });
+        }}
+      >
+        {PLAN_SCOPE_OPTIONS.map((option) => (
+          <Radio key={option.value} value={option.value}>
+            {option.label}
+          </Radio>
+        ))}
+      </Radio.Group>
+
+      {scopeMode === "kinds" && (
+        <Checkbox.Group
+          style={{ marginTop: 8 }}
+          disabled={locked}
+          value={draft.limit_plan_kinds}
+          options={PLAN_KINDS.map((kind) => ({ value: kind.value, label: kind.label }))}
+          onChange={(values) => patch({ limit_plan_kinds: values as PromotionDraft["limit_plan_kinds"] })}
+        />
+      )}
+
+      {scopeMode === "plans" && (
+        <div style={{ marginTop: 8 }}>
+          <Select
+            mode="multiple"
+            allowClear
+            style={{ width: "100%" }}
+            placeholder={plansError ? "读不到套餐目录" : "选择套餐"}
+            disabled={locked || Boolean(plansError)}
+            loading={plans === null && !plansError}
+            value={draft.limit_plan_ids}
+            options={planOptions}
+            onChange={(values) => patch({ limit_plan_ids: values })}
+          />
+          {plansError ? (
+            <small className="hint" style={{ color: "var(--warn, #b45309)" }}>
+              {plansError}
+            </small>
+          ) : null}
+          {!plansError && draft.limit_plan_kinds.length > 0 ? (
+            <small className="hint" style={{ display: "block" }}>
+              旧配置同时还限制了类型：{draft.limit_plan_kinds.map((k) => PLAN_KIND_LABELS[k]).join("、")}
+            </small>
+          ) : null}
+        </div>
+      )}
+    </Field>
+  );
+}
+
+export interface PromotionFormProps {
+  draft: PromotionDraft;
+  /** 兼容旧流程：草稿里已经生成过码时，实质字段锁定（新流程草稿没有码） */
+  codeStats: { codes: number; active: number; capacity: number | null } | null;
+  onChange: (draft: PromotionDraft) => void;
+  scopeMode: PlanScopeMode;
+  onScopeModeChange: (mode: PlanScopeMode) => void;
+  /** 定向名单（指定客户时才有意义） */
+  targets: TargetCustomer[];
+  customers: TargetCustomer[] | null;
+  customersError: string | null;
+  onTargetsChange: (targets: TargetCustomer[]) => void;
+  /** 套餐目录（指定套餐用）；null = 还没读到 */
+  plans: PlanView[] | null;
+  plansError: string | null;
+  fieldErrors: PromotionFieldErrors;
+}
+
+/**
+ * 活动表单的**内容区**（页面壳、保存按钮、未保存拦截在 `PromotionEditor`）。
+ * 三种活动共用，按 `draft.kind` 只渲染相关字段。
+ */
+export function PromotionFormBody({
+  draft,
   codeStats,
-  isNew,
-  busy,
   onChange,
-  onClose,
-  onSave,
-  onCodesChanged,
+  scopeMode,
+  onScopeModeChange,
+  targets,
+  customers,
+  customersError,
+  onTargetsChange,
+  plans,
+  plansError,
+  fieldErrors,
 }: PromotionFormProps) {
   const [amountText, setAmountText] = useState(
     draft.benefit_type === "amount" ? yuan(draft.benefit_value) : String(draft.benefit_value),
   );
   const [minText, setMinText] = useState(yuan(draft.min_subtotal_minor));
-  const [planIdsText, setPlanIdsText] = useState(draft.limit_plan_ids.join(", "));
-
-  // 新建时才有意义：发码方式 + 数量
-  const [codeMode, setCodeMode] = useState<CodeMode>("none");
-  const [codeCount, setCodeCount] = useState(CODE_MODE_DEFAULTS.shared);
 
   /**
    * 一次改多个字段必须走这个 ——
-   * 连着调两次 `set()` 时，第二次拿到的是**旧 draft**，会把第一次的结果覆盖掉
-   * （「人群选不动」就是踩了这个坑）。
+   * 连着调两次 `set()` 时，第二次拿到的是**旧 draft**，会把第一次的结果覆盖掉。
    */
   const patch = (p: Partial<PromotionDraft>) => onChange({ ...draft, ...p });
-
-  useEffect(() => {
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape" && !busy) onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [busy, onClose]);
 
   const isGift = draft.kind === "gift";
   const isCoupon = draft.kind === "coupon";
   const isReferral = draft.kind === "referral";
 
-  /** 码一旦生成就不再允许改实质内容（服务端也会拒） */
-  const codesIssued = !isNew && (codeStats?.codes ?? 0) > 0;
-  const lockReason = "已经发出码了，改这个会让已发出的码变成新规则。要改请先作废这些码。";
-
-  /**
-   * 定价页角标预览：`系统人群前缀 · 租户文案`。
-   * 与服务端 `promoBadgeText()` 同规则 —— 定向名单永不公开，所以没有预览。
-   */
-  const badgePreview = (() => {
-    if (draft.audience === "specific") return "";
-    const prefix =
-      draft.audience === "expiring"
-        ? `限${draft.audience_days ?? 7}天内到期`
-        : (AUDIENCE_OPTIONS.find((a) => a.value === draft.audience)?.prefix ?? "");
-    const body = (draft.badge_label ?? "").trim();
-    if (!prefix) return body;
-    return body ? `${prefix} · ${body}` : prefix;
-  })();
-
-  const deliveryHints: string[] = [];
-  if (isGift) {
-    deliveryHints.push("上线后出现在用户的「我的礼包」里，自己点领取");
-    if (draft.audience === "new") deliveryHints.push("只对还没付过钱的新客可见");
-    if (draft.audience === "expiring")
-      deliveryHints.push(`只对 ${draft.audience_days ?? 7} 天内到期的用户可见`);
-    if (draft.audience === "existing") deliveryHints.push("只对已有订阅的用户可见");
-    if (draft.audience === "specific") deliveryHints.push("只对指定的用户可见");
-    deliveryHints.push("名额用完即止；来晚的人会被告知「已经抢完了」");
-    if (codesIssued) deliveryHints.push("用户也可凭兑换码直接领取");
-  }
+  /** 旧流程的草稿可能已经有码；新流程草稿永远没有码（码只在发布后生成） */
+  const codesIssued = (codeStats?.active ?? 0) > 0;
+  const lockReason = "旧流程已经发出码：规则已锁定。要调整请复制为新草稿。";
+  const ruleDelivery = ruleDeliveryOf(draft);
+  const preview = badgePreview(draft);
 
   return (
-    <div
-      onClick={(ev) => {
-        if (ev.target === ev.currentTarget && !busy) onClose();
-      }}
-      style={{
-        position: "fixed",
-        inset: 0,
-        background: "rgba(0,0,0,.45)",
-        zIndex: 100,
-        display: "flex",
-        justifyContent: "flex-end",
-      }}
-    >
-      <div
-        onClick={(ev) => ev.stopPropagation()}
-        style={{
-          width: "min(560px, 100%)",
-          height: "100%",
-          background: "var(--surface, #fff)",
-          display: "flex",
-          flexDirection: "column",
-          boxShadow: "-8px 0 24px rgba(0,0,0,.18)",
-        }}
-      >
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            padding: "14px 18px",
-            borderBottom: "1px solid var(--border, #e5e7eb)",
-          }}
-        >
-          <div>
-            <h3 style={{ margin: 0 }}>
-              {isNew ? `新建${TITLES[draft.kind]}` : `编辑${TITLES[draft.kind]}`}
-            </h3>
-            <span className="hint">保存为草稿；点「上线」后才对用户生效</span>
-          </div>
-          <button className="ghost" disabled={busy} onClick={onClose} aria-label="关闭">
-            ✕
-          </button>
-        </div>
+    <>
+      {codesIssued && <div className="notice warn">{lockReason}</div>}
 
-        <div style={{ flex: 1, overflowY: "auto", padding: "4px 18px 24px" }}>
-          <Section title="基本信息">
-            <Field label="名称（只有后台可见）">
+      {isCoupon && (
+        <>
+          <Section title="优惠内容">
+            <Field label="减免方式" tip="立减 = 少付固定金额；折扣 = 按标价比例减。只影响这一单的应付。">
+              <select
+                value={draft.benefit_type}
+                disabled={codesIssued}
+                style={{ maxWidth: 240 }}
+                onChange={(e) => {
+                  const type = e.target.value as "amount" | "percent";
+                  patch({ benefit_type: type, benefit_value: type === "amount" ? 300 : 20 });
+                  setAmountText(type === "amount" ? "3.00" : "20");
+                }}
+              >
+                <option value="amount">立减金额（元）</option>
+                <option value="percent">按比例减（%）</option>
+              </select>
+            </Field>
+
+            <Field
+              label={draft.benefit_type === "amount" ? "减多少（元）" : "减百分之几"}
+              tip={
+                draft.benefit_type === "amount"
+                  ? "按标价计算，向下取整到分。"
+                  : "按标价计算，向下取整到分；100% = 全免。"
+              }
+              error={fieldErrors.benefit_value}
+              locked={codesIssued}
+            >
               <input
-                value={draft.name}
-                onChange={(e) => patch({ name: e.target.value })}
-                placeholder={isGift ? "新人 7 天体验" : isReferral ? "邀请返利" : "新人首单立减 3 元"}
+                value={amountText}
+                inputMode="decimal"
+                disabled={codesIssued}
+                aria-invalid={Boolean(fieldErrors.benefit_value)}
+                onChange={(e) => {
+                  setAmountText(e.target.value);
+                  patch({
+                    benefit_value:
+                      draft.benefit_type === "amount"
+                        ? toMinor(e.target.value)
+                        : Math.round(Number(e.target.value) || 0),
+                  });
+                }}
+              />
+              <small className="hint" style={{ display: "block" }}>
+                {draft.benefit_type === "amount"
+                  ? `用户少付 ¥${amountText || "0"}`
+                  : `按标价${benefitText(draft)}`}
+              </small>
+            </Field>
+
+            <Field
+              label="最低消费（元，0 = 不限）"
+              tip="订单标价达到这个金额才能用。折扣券建议设置，避免低价套餐被减到接近 0。"
+              error={fieldErrors.min_subtotal_minor}
+              locked={codesIssued}
+            >
+              <input
+                value={minText}
+                inputMode="decimal"
+                disabled={codesIssued}
+                onChange={(e) => {
+                  setMinText(e.target.value);
+                  patch({ min_subtotal_minor: toMinor(e.target.value) });
+                }}
+              />
+            </Field>
+
+            <PlanScopeFields
+              draft={draft}
+              patch={patch}
+              scopeMode={scopeMode}
+              onScopeModeChange={onScopeModeChange}
+              plans={plans}
+              plansError={plansError}
+              locked={codesIssued}
+              error={fieldErrors.limit_plan_kinds ?? fieldErrors.limit_plan_ids}
+            />
+          </Section>
+
+          <Section title="谁能用">
+            <AudienceFields
+              kind={draft.kind}
+              draft={draft}
+              patch={patch}
+              targets={targets}
+              onTargetsChange={onTargetsChange}
+              customers={customers}
+              customersError={customersError}
+              targetsError={fieldErrors.targets}
+              audienceDaysError={fieldErrors.audience_days}
+            />
+          </Section>
+
+          <Section title="用户怎么拿到">
+            <Field
+              as="div"
+              label="送达方式"
+              tip="自动展示 = 定价页直接显示折后价；凭码使用 = 用户输入码后抵扣。"
+              locked={codesIssued}
+            >
+              <Radio.Group
+                value={ruleDelivery}
+                disabled={codesIssued}
+                onChange={(e) => patch({ auto_apply: e.target.value === "auto" })}
+                style={{ display: "flex", flexDirection: "column", gap: 8, width: "100%", maxWidth: 760 }}
+              >
+                {RULE_DELIVERY_OPTIONS.map((option) => {
+                  const checked = ruleDelivery === option.value;
+                  return (
+                    <div
+                      key={option.value}
+                      style={{
+                        border: `1px solid ${checked ? "var(--brand)" : "var(--border)"}`,
+                        borderRadius: "var(--r-sm)",
+                        padding: "10px 12px",
+                        background: checked ? "var(--surface-2)" : "var(--surface)",
+                        // antd 的 Radio.Group 会把 font-size 归零（消掉行内空白），
+                        // 卡片里自定义的 strong 会跟着变 0，这里显式恢复。
+                        fontSize: 14,
+                      }}
+                    >
+                      <label style={{ display: "flex", alignItems: "flex-start", gap: 8, cursor: "pointer" }}>
+                        <Radio value={option.value} />
+                        <span style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                          <strong style={{ fontWeight: 500 }}>{option.label}</strong>
+                          <span className="hint">{option.desc}</span>
+                        </span>
+                      </label>
+
+                      {checked && option.value === "auto" && (
+                        <div style={{ marginTop: 10, paddingLeft: 24, maxWidth: 420 }}>
+                          <Field
+                            label="角标文案"
+                            tip="定价页卡片上的一句话；人群限制由系统自动加在前面。留空按力度生成。"
+                          >
+                            <input
+                              value={draft.badge_label ?? ""}
+                              maxLength={40}
+                              onChange={(e) => patch({ badge_label: e.target.value })}
+                              placeholder={benefitText(draft)}
+                            />
+                            <small className="hint" style={{ display: "block" }}>
+                              用户会看到：<span className="tag">{preview}</span>
+                            </small>
+                          </Field>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </Radio.Group>
+            </Field>
+          </Section>
+
+          <Section title="有效期">
+            <Field
+              label="结束时间"
+              tip="留空 = 长期。到期后角标与折扣一起消失，不需要手动下线。"
+              error={fieldErrors.ends_at}
+            >
+              <input
+                type="datetime-local"
+                style={{ maxWidth: 360 }}
+                value={toLocalInput(draft.ends_at)}
+                onChange={(e) => patch({ ends_at: toIso(e.target.value) })}
               />
             </Field>
           </Section>
 
-          {/* ── 优惠券：怎么生效 ── */}
-          {isCoupon && (
-            <Section title="怎么生效">
-              <Field
-                label="生效方式"
-                hint={draft.auto_apply ? "用户不需要任何码，打开就看见" : "用户要在结账页输入码"}
-              >
-                <select
-                  value={draft.auto_apply ? "auto" : "code"}
-                  disabled={codesIssued}
-                  onChange={(e) => {
-                    const auto = e.target.value === "auto";
-                    patch({ auto_apply: auto });
-                    // 自动生效不发码：清掉已选的发码方式，否则切回来会带着旧值
-                    if (auto) setCodeMode("none");
-                  }}
-                >
-                  <option value="auto">自动生效（打开就看见，不用码）</option>
-                  <option value="code">凭码使用（发到群 / 博主 / 官网）</option>
-                </select>
-              </Field>
-            </Section>
-          )}
-
-          {/* ── 发码：先选类型，再填数字 ── */}
-          {/* 自动生效的券**不发码**（契约 §2.9.3 v19）：门已经对所有人开了，
-              再发码不增加任何折扣，只会白吃名额、让渠道归因失真。所以这里整块不渲染，
-              而不是渲染后置灰 —— 留着就是给人“可以选”。 */}
-          {!isReferral && !(isCoupon && draft.auto_apply) && (
-            <Section
-              title="发码方式"
-              hint="凭码使用是站外推广（博主 / 群 / 实体卡）：码不进定价页，只发给拿到的人"
-            >              {isNew ? (
-                <>
-                  <Field
-                    label="类型"
-                    hint={
-                      codeMode === "shared"
-                        ? "一个码，许多人可用（群里发一个码）"
-                        : codeMode === "unique"
-                          ? "一码一人，每人拿到自己的码（渠道 / 实体卡）"
-                          : "不发码，只能后台手动发 / 系统自动发"
-                    }
-                  >
-                    <select
-                      value={codeMode}
-                      onChange={(e) => {
-                        const mode = e.target.value as CodeMode;
-                        setCodeMode(mode);
-                        // 切换即重置：否则从"共享码 100"切到"一人一码"会变成发 100 个码
-                        setCodeCount(CODE_MODE_DEFAULTS[mode]);
-                      }}
-                    >
-                      <option value="none">不发码</option>
-                      <option value="shared">共享码（一个码，多少人可用）</option>
-                      <option value="unique">一人一码（发 N 个不同的码）</option>
-                    </select>
-                  </Field>
-
-                  {codeMode !== "none" && (
+          <Collapse
+            ghost
+            style={{ background: "transparent" }}
+            items={[
+              {
+                key: "advanced",
+                label: "更多设置（名称 / 开始时间 / 注册时间）",
+                children: (
+                  <div className="form-grid" style={{ marginTop: 0 }}>
                     <Field
-                      label={codeMode === "shared" ? "多少人可用" : "发多少个码"}
-                      hint={codeMode === "shared" ? "即这个码的名额上限" : "每个码只能用一次"}
+                      label="名称（只有后台可见）"
+                      tip="留空会自动生成（人群 · 力度），结账页不会显示它。"
                     >
                       <input
-                        value={codeCount}
-                        onChange={(e) => setCodeCount(Math.max(1, Number(e.target.value) || 1))}
+                        value={draft.name}
+                        maxLength={60}
+                        onChange={(e) => patch({ name: e.target.value })}
+                        placeholder={derivedName(draft)}
                       />
                     </Field>
-                  )}
-                </>
-              ) : (
-                <Field label="已生成的码">
-                  <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-                    <span>
-                      {codeStats === null
-                        ? "加载中…"
-                        : codeStats.codes === 0
-                          ? "还没有码"
-                          : `${codeStats.codes} 个码（可用 ${codeStats.active} 个，总容量 ${codeStats.capacity ?? "不限"}）`}
-                    </span>
+                    <Field label="开始时间" tip="留空 = 立即生效。">
+                      <input
+                        type="datetime-local"
+                        value={toLocalInput(draft.starts_at)}
+                        onChange={(e) => patch({ starts_at: toIso(e.target.value) })}
+                      />
+                    </Field>
+                    <Field label="注册 N 天内才能用（留空 = 不限）" tip="与人群叠加生效。">
+                      <input
+                        value={draft.new_user_within_days ?? ""}
+                        inputMode="numeric"
+                        onChange={(e) =>
+                          patch({ new_user_within_days: e.target.value ? Number(e.target.value) : null })
+                        }
+                        placeholder="7"
+                      />
+                    </Field>
                   </div>
-                </Field>
-              )}
+                ),
+              },
+            ]}
+          />
+        </>
+      )}
 
-              {isGift && (
-                <Field label="这次会怎么送达">
-                  <div className="hint" style={{ lineHeight: 1.7 }}>
-                    {deliveryHints.map((h) => (
-                      <div key={h}>· {h}</div>
-                    ))}
-                  </div>
-                </Field>
-              )}
-            </Section>
-          )}
-
-          {/* ── 礼包：送什么 ── */}
-          {isGift && (
-            <Section title="送什么" hint="只改权益，不改金额「少收钱」是优惠券的事">
-              <Field
-                label="送天数（0 = 不送）"
-                hint="只延长到期日，不碰流量；永久（无限期）订阅不受影响"
-                locked={codesIssued}
-                lockReason={lockReason}
-              >
-                <input
-                  value={draft.rewards.days}
-                  disabled={codesIssued}
-                  onChange={(e) => patch({ rewards: { ...draft.rewards, days: Number(e.target.value) || 0 } })}
-                  placeholder="7"
-                />
-              </Field>
-              <Field
-                label="送流量 GB（0 = 不送）"
-                hint="只加流量，不碰到期日；不限量套餐不受影响"
-                locked={codesIssued}
-                lockReason={lockReason}
-              >
-                <input
-                  value={draft.rewards.gb}
-                  disabled={codesIssued}
-                  onChange={(e) => patch({ rewards: { ...draft.rewards, gb: Number(e.target.value) || 0 } })}
-                  placeholder="5"
-                />
-              </Field>
-              <div className="hint" style={{ lineHeight: 1.7 }}>
-                两个维度互相独立，各改各的。订阅本身没有这项权益时（无限期 / 不限量）会被自动忽略；
-                两项都用不上就不会发出去（也不会留空订单）。
-              </div>
-            </Section>
-          )}
-
-          {/* ── 礼包：用户怎么拿到 ── */}
-          {isGift && (
-            <Section
-              title="用户怎么拿到"
-              hint="礼包是货架上的一条活动：用户自己来领，抢完为止"
-            >
-              <Field
-                label="收据邮件"
-                hint="默认**不发**：领完立刻在页面上看到「已到账 +7 天」，邮件只会晚到且重复，还吃发信配额"
-              >
-                <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <input
-                    type="checkbox"
-                    checked={draft.notify}
-                    onChange={(e) => patch({ notify: e.target.checked })}
-                  />
-                  <span>领取成功后给用户发一封收据邮件</span>
-                </label>
-              </Field>
-              <div className="hint" style={{ lineHeight: 1.7 }}>
-                与"推送"不同：活动上线后它就在货架上，符合条件的人看得见、点一下就领；
-                不符合条件的人不会看到（拿链接进来会被告知原因）。
-                名额用完就不能再领 —— 来晚的人会明确看到"已经抢完了"。
-                想让用户记住这件事，靠的是**货架上的可见性**，不是悄悄改账。
-              </div>
-            </Section>
-          )}
-
-          {/* ── 优惠力度 ── */}
-          {(isCoupon || isReferral) && (
-            <Section
-              title={isCoupon ? "优惠力度" : "被邀请人拿什么"}
-              hint="只压应付金额，不改升级阶梯、不改残值"
-            >
-              <Field label="方式" locked={codesIssued} lockReason={lockReason}>
-                <select
-                  value={draft.benefit_type}
-                  disabled={codesIssued}
-                  onChange={(e) => {
-                    const type = e.target.value as "amount" | "percent";
-                    patch({ benefit_type: type, benefit_value: type === "amount" ? 300 : 20 });
-                    setAmountText(type === "amount" ? "3.00" : "20");
-                  }}
-                >
-                  <option value="amount">立减金额（元）</option>
-                  <option value="percent">按比例减（%）</option>
-                </select>
-              </Field>
-              <Field
-                label={draft.benefit_type === "amount" ? "减多少（元）" : "减百分之几"}
-                hint={draft.benefit_type === "amount" ? `用户少付 ¥${amountText || "0"}` : "按标价算，向下取整到分"}
-                locked={codesIssued}
-                lockReason={lockReason}
-              >
-                <input
-                  value={amountText}
-                  disabled={codesIssued}
-                  onChange={(e) => {
-                    setAmountText(e.target.value);
-                    patch({
-                      benefit_value:
-                        draft.benefit_type === "amount" ? toMinor(e.target.value) : Math.round(Number(e.target.value) || 0),
-                    });
-                  }}
-                />
-              </Field>
-              {isCoupon && (
-                <Field
-                  label="最低消费（元，0 = 不限）"
-                  hint="建议设：百分比券会把低价套餐打到接近 0"
-                  locked={codesIssued}
-                  lockReason={lockReason}
-                >
-                  <input
-                    value={minText}
-                    disabled={codesIssued}
-                    onChange={(e) => {
-                      setMinText(e.target.value);
-                      patch({ min_subtotal_minor: toMinor(e.target.value) });
-                    }}
-                  />
-                </Field>
-              )}
-            </Section>
-          )}
-
-          {/* ── 邀请人奖励 ── */}
-          {isReferral && (
-            <Section title="邀请人拿什么" hint="被邀请人首单支付成功后发放；只给权益，不给现金">
-              <Field label="奖励类型">
-                <select
-                  value={draft.referrer_reward_type ?? "none"}
-                  onChange={(e) => {
-                    const type = e.target.value as "days" | "gb" | "none";
-                    patch({ referrer_reward_type: type, referrer_reward_value: type === "none" ? 0 : 7 });
-                  }}
-                >
-                  <option value="days">送天数</option>
-                  <option value="gb">送流量</option>
-                  <option value="none">不给奖励</option>
-                </select>
-              </Field>
-              {draft.referrer_reward_type !== "none" && (
-                <Field label={draft.referrer_reward_type === "gb" ? "送多少 GB" : "送多少天"}>
-                  <input
-                    value={draft.referrer_reward_value ?? 0}
-                    onChange={(e) => patch({ referrer_reward_value: Number(e.target.value) || 0 })}
-                  />
-                </Field>
-              )}
-            </Section>
-          )}
-
-          {/* ── 被邀请人奖励 ── */}
-          {isReferral && (
-            <Section
-              title="被邀请人拿什么"
-              hint="同样只给权益（他自己在货架上领）；邀请**不产生折扣** —— 否则用户没动手、金额就变了"
-            >
-              <Field label="奖励类型">
-                <select
-                  value={draft.referee_reward_type ?? "none"}
-                  onChange={(e) => {
-                    const type = e.target.value as "days" | "gb" | "none";
-                    patch({ referee_reward_type: type, referee_reward_value: type === "none" ? 0 : 3 });
-                  }}
-                >
-                  <option value="none">不给奖励</option>
-                  <option value="days">送天数</option>
-                  <option value="gb">送流量</option>
-                </select>
-              </Field>
-              {draft.referee_reward_type !== "none" && (
-                <Field label={draft.referee_reward_type === "gb" ? "送多少 GB" : "送多少天"}>
-                  <input
-                    value={draft.referee_reward_value ?? 0}
-                    onChange={(e) => patch({ referee_reward_value: Number(e.target.value) || 0 })}
-                  />
-                </Field>
-              )}
-            </Section>
-          )}
-
-          {/* ── 人群 ── */}
-          <Section title="发给谁" hint="依赖个人条件；匿名访客一律不适用">
+      {isGift && (
+        <>
+          <Section title="礼包内容">
             <Field
-              label="人群"
-              hint={
-                isReferral
-                  ? "邀请活动只对「新客」有意义（付过钱就不算被邀请）"
-                  : AUDIENCE_OPTIONS.find((a) => a.value === draft.audience)?.hint
-              }
+              label="礼包名称（用户会在「我的礼包」里看到）"
+              tip="也会用在领取通知和快照里；不能为空。"
+              error={fieldErrors.name}
+              locked={codesIssued}
             >
-              <select
-                value={draft.audience}
-                disabled={isReferral}
-                onChange={(e) => {
-                  const audience = e.target.value as PromotionDraft["audience"];
-                  patch({
-                    audience,
-                    audience_days: audience === "expiring" ? (draft.audience_days ?? 7) : null,
-                  });
-                }}
-              >
-                {AUDIENCE_OPTIONS.map((a) => (
-                  <option key={a.value} value={a.value}>
-                    {a.label}
-                  </option>
-                ))}
-              </select>
+              <input
+                value={draft.name}
+                maxLength={60}
+                disabled={codesIssued}
+                onChange={(e) => patch({ name: e.target.value })}
+                placeholder="新人 7 天体验"
+              />
             </Field>
 
-            {draft.audience === "expiring" && (
-              <Field label="N 天内到期" hint="每天扫一次，符合条件的人自动收到">
-                <input
-                  value={draft.audience_days ?? ""}
-                  onChange={(e) => patch({ audience_days: e.target.value ? Number(e.target.value) : null })}
-                  placeholder="7"
-                />
-              </Field>
-            )}
-
-            <Field label="注册 N 天内才能用（留空 = 不限）">
+            <Field
+              label="角标文案（可空）"
+              tip="无码礼包显示在「我的礼包」卡片上；有码礼包用于领取快照/通知。"
+              locked={codesIssued}
+            >
               <input
-                value={draft.new_user_within_days ?? ""}
-                onChange={(e) => patch({ new_user_within_days: e.target.value ? Number(e.target.value) : null })}
+                value={draft.badge_label ?? ""}
+                maxLength={40}
+                disabled={codesIssued}
+                onChange={(e) => patch({ badge_label: e.target.value })}
+                placeholder="加送 7 天"
+              />
+            </Field>
+
+            <Field
+              label="送天数（0 = 不送）"
+              tip="只延长到期日，不碰流量；永久（无限期）订阅不受影响。"
+              locked={codesIssued}
+            >
+              <input
+                value={draft.rewards.days}
+                inputMode="numeric"
+                disabled={codesIssued}
+                onChange={(e) => patch({ rewards: { ...draft.rewards, days: Number(e.target.value) || 0 } })}
                 placeholder="7"
               />
             </Field>
 
-            <Field label="同一人两次核销的最小间隔（小时，留空 = 不限）" hint="防连点；每人每活动固定只能领 1 次">
+            <Field
+              label="送流量 GB（0 = 不送）"
+              tip="只加流量，不碰到期日；不限量套餐不受影响。两个维度互相独立。"
+              locked={codesIssued}
+            >
               <input
-                value={draft.cooldown_hours ?? ""}
-                onChange={(e) => patch({ cooldown_hours: e.target.value ? Number(e.target.value) : null })}
-                placeholder="24"
-              />
-            </Field>
-          </Section>
-
-          <Section title="适用范围" hint="留空 = 全部套餐">
-            {PLAN_KINDS.map((k) => (
-              <Field key={k.value} label={`只适用于${k.label}`} locked={codesIssued} lockReason={lockReason}>
-                <select
-                  value={draft.limit_plan_kinds.includes(k.value) ? "yes" : "no"}
-                  disabled={codesIssued}
-                  onChange={(e) =>
-                    patch({
-                      limit_plan_kinds:
-                        e.target.value === "yes"
-                          ? [...draft.limit_plan_kinds, k.value]
-                          : draft.limit_plan_kinds.filter((x) => x !== k.value),
-                    })
-                  }
-                >
-                  <option value="no">不限</option>
-                  <option value="yes">仅{k.label}</option>
-                </select>
-              </Field>
-            ))}
-            <Field label="指定套餐 ID（逗号分隔）" locked={codesIssued} lockReason={lockReason}>
-              <input
-                value={planIdsText}
+                value={draft.rewards.gb}
+                inputMode="decimal"
                 disabled={codesIssued}
-                onChange={(e) => {
-                  setPlanIdsText(e.target.value);
-                  patch({
-                    limit_plan_ids: e.target.value
-                      .split(",")
-                      .map((v) => v.trim())
-                      .filter(Boolean),
-                  });
-                }}
-                placeholder="p_30d_100g_1d"
+                onChange={(e) => patch({ rewards: { ...draft.rewards, gb: Number(e.target.value) || 0 } })}
+                placeholder="5"
+              />
+            </Field>
+
+            <Field
+              label="总名额（留空 = 不限）"
+              tip="礼包先到先得：抢完显示「来晚了」；券不设总名额。"
+              locked={codesIssued}
+            >
+              <input
+                value={draft.max_uses ?? ""}
+                inputMode="numeric"
+                disabled={codesIssued}
+                onChange={(e) => patch({ max_uses: e.target.value ? Number(e.target.value) : null })}
+                placeholder="200"
               />
             </Field>
           </Section>
 
-          <Section title="展示">
-            {isCoupon && draft.auto_apply ? (
-              <>
-                <div className="notice">
-                  自动券<strong>一定展示在定价页</strong>：用户看到的价就是他要付的。
-                  想停就结束活动 —— 没有「隐藏着但仍然扣钱」这种状态。
-                </div>
-                <Field label="角标文案" hint="定价页上那一句话。人群限制会自动加在前面，不用自己写">
-                  <input
-                    value={draft.badge_label ?? ""}
-                    onChange={(e) => patch({ badge_label: e.target.value })}
-                    placeholder="首单立减 ¥3"
-                  />
-                  {badgePreview && (
-                    <div className="hint" style={{ marginTop: 6 }}>
-                      用户会看到：<span className="tag">{badgePreview}</span>
-                    </div>
-                  )}
-                </Field>
-              </>
-            ) : (
-              <div className="notice">
-                凭码使用 = <strong>站外推广</strong>（博主 / 群 / 实体卡）。
-                码在定价页不展示 —— 否则渠道专属就变成人人都有了。
-              </div>
-            )}
-            {isGift && (
-              <Field label="总名额（留空 = 不限）" hint="礼包先到先得：抢完显示「来晚了」；券不设总名额">
-                <input
-                  value={draft.max_uses ?? ""}
-                  onChange={(e) => patch({ max_uses: e.target.value ? Number(e.target.value) : null })}
-                  placeholder="200"
-                />
-              </Field>
-            )}
+          <Section title="谁可领">
+            <AudienceFields
+              kind={draft.kind}
+              draft={draft}
+              patch={patch}
+              targets={targets}
+              onTargetsChange={onTargetsChange}
+              customers={customers}
+              customersError={customersError}
+              targetsError={fieldErrors.targets}
+              audienceDaysError={fieldErrors.audience_days}
+              audienceError={fieldErrors.audience}
+            />
+            <PlanScopeFields
+              draft={draft}
+              patch={patch}
+              scopeMode={scopeMode}
+              onScopeModeChange={onScopeModeChange}
+              plans={plans}
+              plansError={plansError}
+              locked={codesIssued}
+              label="适用订阅"
+              tip="按客户当前订阅的套餐判定（不是他要买的套餐）；类型与指定套餐二选一，都不选 = 全部。"
+            />
           </Section>
 
-          <Section title="有效期" hint="留空 = 长期">
-            <Field label="开始时间">
+          <Section title="怎么领">
+            <Field
+              as="div"
+              label="领取方式"
+              tip="二选一；发布后不能换，换类型请复制为新草稿。"
+              locked={codesIssued}
+            >
+              <Radio.Group
+                value={draft.visible ? "shelf" : "code"}
+                disabled={codesIssued}
+                onChange={(e) => patch({ visible: e.target.value === "shelf" })}
+                style={{ display: "flex", flexDirection: "column", gap: 8, width: "100%", maxWidth: 720 }}
+              >
+                {GIFT_DELIVERY_OPTIONS.map((option) => {
+                  const checked = (draft.visible ? "shelf" : "code") === option.value;
+                  return (
+                    <div
+                      key={option.value}
+                      style={{
+                        border: `1px solid ${checked ? "var(--brand)" : "var(--border)"}`,
+                        borderRadius: "var(--r-sm)",
+                        padding: "10px 12px",
+                        background: checked ? "var(--surface-2)" : "var(--surface)",
+                        fontSize: 14,
+                      }}
+                    >
+                      <label style={{ display: "flex", alignItems: "flex-start", gap: 8, cursor: "pointer" }}>
+                        <Radio value={option.value} />
+                        <span style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                          <strong style={{ fontWeight: 500 }}>{option.label}</strong>
+                          <span className="hint">{option.desc}</span>
+                        </span>
+                      </label>
+                    </div>
+                  );
+                })}
+              </Radio.Group>
+            </Field>
+          </Section>
+
+          <Section title="有效期">
+            <Field label="开始时间" tip="留空 = 立即生效。">
               <input
                 type="datetime-local"
                 value={toLocalInput(draft.starts_at)}
                 onChange={(e) => patch({ starts_at: toIso(e.target.value) })}
               />
             </Field>
-            <Field label="结束时间" hint="只能往后延；已过期的活动可以延长">
+            <Field label="结束时间" tip="留空 = 长期。">
               <input
                 type="datetime-local"
                 value={toLocalInput(draft.ends_at)}
@@ -714,210 +758,178 @@ export function PromotionForm({
             </Field>
           </Section>
 
-          {/* 编辑态才有：现有码的列表 / 追加 / 作废 / 导出 */}
-          {!isNew && <CodeBatch promotionId={promotionId} onChanged={onCodesChanged} />}
-        </div>
-
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "flex-end",
-            gap: 8,
-            padding: "12px 18px",
-            borderTop: "1px solid var(--border, #e5e7eb)",
-            background: "var(--surface, #fff)",
-          }}
-        >
-          <button className="ghost" disabled={busy} onClick={onClose}>
-            取消
-          </button>
-          <button
-            className="primary"
-            disabled={busy}
-            onClick={() =>
-              void onSave({
-                // 自动生效不发码（契约 v19）：即使状态里还留着旧值也不带出去
-                mode: isNew && !draft.auto_apply ? codeMode : "none",
-                count: codeCount,
-              })
-            }
-          >
-            {isNew ? "创建草稿" : "保存"}
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-/**
- * 已有码：列表 + 追加生成 + 作废 + 导出。
- *
- * 只在编辑态出现 —— 新建时还没 id，码挂不上去。
- */
-function CodeBatch({ promotionId, onChanged }: { promotionId: number | null; onChanged: () => void }) {
-  const [codes, setCodes] = useState<PromotionCodeView[]>([]);
-  const [appendCount, setAppendCount] = useState(0);
-  const [maxUses, setMaxUses] = useState(1);
-  const [prefix, setPrefix] = useState("");
-  const [note, setNote] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState<string | null>(null);
-
-  const reload = useCallback(async () => {
-    if (promotionId === null) return;
-    try {
-      const r = await api.promotionCodes(promotionId);
-      setCodes(r.codes);
-    } catch {
-      /* 列表失败不打断编辑 */
-    }
-  }, [promotionId]);
-
-  useEffect(() => {
-    void reload();
-  }, [reload]);
-
-  if (promotionId === null) return null;
-
-  async function generate() {
-    if (!appendCount || appendCount < 1) return;
-    setBusy(true);
-    setMsg(null);
-    try {
-      const r = await api.generatePromotionCodes(promotionId as number, {
-        count: appendCount,
-        max_uses: maxUses,
-        prefix: prefix || null,
-        note: note || null,
-      });
-      setMsg(
-        r.codes.length === r.requested
-          ? `已追加 ${r.codes.length} 个码`
-          : `只生成了 ${r.codes.length}/${r.requested} 个（撞码重试到上限）`,
-      );
-      setAppendCount(0);
-      await reload();
-      onChanged();
-    } catch (e) {
-      setMsg(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  const text = codes.map((c) => c.code).join("\n");
-
-  function download() {
-    const csv = [
-      "code,状态,已用,上限,备注",
-      ...codes.map((c) => `${c.code},${c.status},${c.used},${c.max_uses ?? "不限"},${c.note ?? ""}`),
-    ].join("\n");
-    const url = URL.createObjectURL(new Blob([`\ufeff${csv}`], { type: "text/csv;charset=utf-8" }));
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `promo-codes-${promotionId}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
-  }
-
-  return (
-    <Section title="现有的码" hint="码由系统生成，不用手输">
-      <Field label="追加生成" hint="留空不生成；一个码能用几次决定它是共享码（多人）还是一人一码（1 次）">
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          <input
-            value={appendCount || ""}
-            onChange={(e) => setAppendCount(Number(e.target.value) || 0)}
-            placeholder="数量"
-            style={{ width: 80 }}
+          <Collapse
+            ghost
+            style={{ background: "transparent" }}
+            items={[
+              {
+                key: "advanced",
+                label: "更多设置（注册时间 / 收据邮件）",
+                children: (
+                  <div className="form-grid" style={{ marginTop: 0 }}>
+                    <Field label="注册 N 天内才能用（留空 = 不限）" tip="与人群叠加生效。">
+                      <input
+                        value={draft.new_user_within_days ?? ""}
+                        inputMode="numeric"
+                        disabled={codesIssued}
+                        onChange={(e) =>
+                          patch({ new_user_within_days: e.target.value ? Number(e.target.value) : null })
+                        }
+                        placeholder="7"
+                      />
+                    </Field>
+                    <Field
+                      as="div"
+                      label="收据邮件"
+                      tip="默认不发：领完立刻在页面上看到「已到账」，邮件只会晚到且重复，还吃发信配额。"
+                    >
+                      <Checkbox
+                        checked={draft.notify}
+                        disabled={codesIssued}
+                        onChange={(e) => patch({ notify: e.target.checked })}
+                      >
+                        领取成功后给用户发一封收据邮件
+                      </Checkbox>
+                    </Field>
+                  </div>
+                ),
+              },
+            ]}
           />
-          <input
-            value={maxUses}
-            onChange={(e) => setMaxUses(Math.max(1, Number(e.target.value) || 1))}
-            placeholder="每码可用"
-            style={{ width: 90 }}
-            title="每个码最多能用几次"
-          />
-          <input
-            value={prefix}
-            onChange={(e) => setPrefix(e.target.value.toUpperCase())}
-            placeholder="前缀（可空）"
-            style={{ width: 100 }}
-          />
-          <input
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
-            placeholder="备注（发给谁）"
-            style={{ flex: 1, minWidth: 120 }}
-          />
-          <button type="button" className="primary" disabled={busy || !appendCount} onClick={() => void generate()}>
-            生成
-          </button>
-        </div>
-      </Field>
-
-      {msg ? <div className="hint">{msg}</div> : null}
-
-      {codes.length > 0 && (
-        <>
-          <div className="row" style={{ gap: 8 }}>
-            <button
-              type="button"
-              onClick={() => {
-                void navigator.clipboard.writeText(text);
-                setMsg("已复制全部码");
-              }}
-            >
-              复制全部
-            </button>
-            <button type="button" onClick={download}>
-              导出 CSV
-            </button>
-            <span className="hint">
-              共 {codes.length} 个，已用 {codes.reduce((n, c) => n + c.used, 0)} 次
-            </span>
-          </div>
-          <div style={{ maxHeight: 180, overflowY: "auto" }}>
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>码</th>
-                  <th>用量</th>
-                  <th>状态</th>
-                  <th />
-                </tr>
-              </thead>
-              <tbody>
-                {codes.map((c) => (
-                  <tr key={c.id}>
-                    <td className="mono">{c.code}</td>
-                    <td>
-                      {c.used} / {c.max_uses ?? "不限"}
-                    </td>
-                    <td>{c.status === "active" ? "可用" : "已作废"}</td>
-                    <td className="actions">
-                      {c.status === "active" && (
-                        <button
-                          type="button"
-                          className="danger"
-                          disabled={busy}
-                          onClick={async () => {
-                            await api.revokePromotionCode(promotionId as number, c.id);
-                            await reload();
-                            onChanged();
-                          }}
-                        >
-                          作废
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
         </>
       )}
-    </Section>
+
+      {isReferral && (
+        <>
+          <Section title="基本信息">
+            <Field
+              label="邀请活动名称（会显示在推荐礼包上）"
+              tip="邀请人拿到的推荐礼包会显示这个名字；不能为空。"
+              error={fieldErrors.name}
+              locked={codesIssued}
+            >
+              <input
+                value={draft.name}
+                maxLength={60}
+                disabled={codesIssued}
+                onChange={(e) => patch({ name: e.target.value })}
+                placeholder="邀请好友"
+              />
+            </Field>
+
+            <Field
+              label="角标文案"
+              tip="被邀请人在定价页 / 结账页看到的一句话，如「邀请好友首单减 5 元」。"
+              error={fieldErrors.badge_label}
+              locked={codesIssued}
+            >
+              <input
+                value={draft.badge_label ?? ""}
+                maxLength={40}
+                disabled={codesIssued}
+                onChange={(e) => patch({ badge_label: e.target.value })}
+                placeholder="邀请好友首单减 5 元"
+              />
+            </Field>
+          </Section>
+
+          <Section title="被邀请人首单优惠券">
+            <Field
+              label="减免方式"
+              tip="一张自动抵扣的首单优惠券：只作用于被邀请人的首单；和普通券仍然取最优，不叠加。"
+              locked={codesIssued}
+            >
+              <select
+                value={draft.benefit_type}
+                disabled={codesIssued}
+                style={{ maxWidth: 240 }}
+                onChange={(e) => {
+                  const type = e.target.value as "amount" | "percent";
+                  patch({ benefit_type: type, benefit_value: type === "amount" ? 300 : 20 });
+                  setAmountText(type === "amount" ? "3.00" : "20");
+                }}
+              >
+                <option value="amount">立减金额（元）</option>
+                <option value="percent">按比例减（%）</option>
+              </select>
+            </Field>
+
+            <Field
+              label={draft.benefit_type === "amount" ? "减多少（元）" : "减百分之几"}
+              tip="按标价计算，向下取整到分。"
+              error={fieldErrors.benefit_value}
+              locked={codesIssued}
+            >
+              <input
+                value={amountText}
+                inputMode="decimal"
+                disabled={codesIssued}
+                aria-invalid={Boolean(fieldErrors.benefit_value)}
+                onChange={(e) => {
+                  setAmountText(e.target.value);
+                  patch({
+                    benefit_value:
+                      draft.benefit_type === "amount"
+                        ? toMinor(e.target.value)
+                        : Math.round(Number(e.target.value) || 0),
+                  });
+                }}
+              />
+              <small className="hint" style={{ display: "block" }}>
+                {draft.benefit_type === "amount"
+                  ? `首单券让被邀请人少付 ¥${amountText || "0"}`
+                  : `被邀请人首单按标价${benefitText(draft)}`}
+              </small>
+            </Field>
+          </Section>
+
+          <Section title="邀请人礼包">
+            <Field
+              label="奖励类型"
+              tip="被邀请人首单支付成功后，推荐人拿一份推荐礼包（天数/GB），在「我的礼包」里自己领；只给权益，不给现金。"
+            >
+              <select
+                value={draft.referrer_reward_type ?? "none"}
+                style={{ maxWidth: 240 }}
+                onChange={(e) => {
+                  const type = e.target.value as "days" | "gb" | "none";
+                  patch({
+                    referrer_reward_type: type,
+                    referrer_reward_value: type === "none" ? 0 : 7,
+                  });
+                }}
+              >
+                <option value="days">送天数</option>
+                <option value="gb">送流量</option>
+                <option value="none">不给奖励</option>
+              </select>
+            </Field>
+            {draft.referrer_reward_type !== "none" && draft.referrer_reward_type !== null && (
+              <Field label={draft.referrer_reward_type === "gb" ? "送多少 GB" : "送多少天"}>
+                <input
+                  value={draft.referrer_reward_value ?? 0}
+                  inputMode="decimal"
+                  onChange={(e) => patch({ referrer_reward_value: Number(e.target.value) || 0 })}
+                />
+              </Field>
+            )}
+          </Section>
+
+          <Section title="怎么运作">
+            <div
+              className="hint"
+              style={{ gridColumn: "1 / -1", lineHeight: 1.9 }}
+            >
+              被邀请人必须是新注册用户；注册时填邀请人的码（选填），首单自动参与最优优惠（和普通券取最优，不叠加）。
+              <br />
+              首单支付成功后，邀请人拿一份推荐礼包；被邀请人只拿首单优惠券，不再另发礼包。
+              <br />
+              同一时间只有一个生效邀请活动；发布后规则冻结，结束只停止新绑定。
+            </div>
+          </Section>
+        </>
+      )}
+
+    </>
   );
 }

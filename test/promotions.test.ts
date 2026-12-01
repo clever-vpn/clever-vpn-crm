@@ -61,6 +61,7 @@ function ctx(over: Partial<PromoContext> = {}): PromoContext {
     first_purchase: true,
     customer_age_days: 0,
     has_active_sub: false,
+    ever_subscribed: false,
     days_to_expiry: null,
     targeted: false,
     uses_total: 0,
@@ -91,8 +92,15 @@ describe("折扣计算", () => {
     expect(discountOf(promo(), -100)).toBe(0);
   });
 
-  it("文案：整句给用户看，不让人拼字符串", () => {
-    expect(appliedOf(promo(), 1500).label).toBe("新人券 −¥3.00");
+  it("文案：整句给用户看，且只用券面文案、不用后台名称", () => {
+    // 自动券：角标就是用户认得出的那句话
+    expect(appliedOf(promo({ badge_label: "首单立减 3 元" }), 1500).label).toBe(
+      "首单立减 3 元 −¥3.00",
+    );
+    // 没有角标的凭码券：老实说"优惠券"，不能把后台备注漏出去
+    const codeCoupon = promo({ name: "客服补偿-张三", badge_label: null, auto_apply: false });
+    expect(appliedOf(codeCoupon, 500).label).toBe("优惠券 −¥3.00");
+    expect(appliedOf(codeCoupon, 500).label).not.toContain("客服补偿");
     expect(yuan(1200)).toBe("¥12.00");
   });
 });
@@ -170,9 +178,16 @@ describe("资格判定", () => {
     expect(checkPromotion(expiring, ctx({ has_active_sub: true, days_to_expiry: null })).ok).toBe(false);
     expect(checkPromotion(expiring, ctx({ has_active_sub: true, days_to_expiry: -1 })).ok).toBe(false);
 
-    // 已过期：曾经有、现在没了
-    expect(checkPromotion(promo({ audience: "expired" }), ctx({ has_active_sub: false })).ok).toBe(true);
-    expect(checkPromotion(promo({ audience: "expired" }), ctx({ has_active_sub: true })).ok).toBe(false);
+    // 已过期：曾经有、现在没了；**从没订阅过的人不算召回**
+    expect(
+      checkPromotion(promo({ audience: "expired" }), ctx({ has_active_sub: false, ever_subscribed: true })).ok,
+    ).toBe(true);
+    expect(
+      checkPromotion(promo({ audience: "expired" }), ctx({ has_active_sub: false, ever_subscribed: false })).ok,
+    ).toBe(false);
+    expect(
+      checkPromotion(promo({ audience: "expired" }), ctx({ has_active_sub: true, ever_subscribed: true })).ok,
+    ).toBe(false);
 
     // 点名：只认名单，其他人一律拒
     expect(checkPromotion(promo({ audience: "specific" }), ctx({ targeted: true })).ok).toBe(true);
@@ -221,7 +236,7 @@ describe("多活动：取更优，不叠加", () => {
     expect(bestPromotion([], ctx())).toBeNull();
   });
 
-  it("自动券一律进定价页；凭码券 / 定向 / 礼包不进", () => {
+  it("自动券具备定价页候选资格；凭码券 / 礼包没有（定向券是否显示由访客判定）", () => {
     const byCode = promo({ id: 1, name: "渠道码", auto_apply: false });
     // `visible: false` 已经不能让它藏起来：自动券必须上墙（契约 §2.9.3）
     const hiddenAttempt = promo({ id: 2, name: "想藏起来的券", auto_apply: true, visible: false });
@@ -231,7 +246,8 @@ describe("多活动：取更优，不叠加", () => {
     const shown = [byCode, hiddenAttempt, targeted, gift, publicOne]
       .filter(canAppearInList)
       .map((p) => p.id);
-    expect(shown).toEqual([2, 5]);
+    // 定向券也在候选里：名单内的人能看到（checkPromotion 挡住名单外与匿名）
+    expect(shown).toEqual([2, 3, 5]);
   });
 
   it("角标带系统人群前缀，租户只能填后半句", () => {
@@ -242,8 +258,10 @@ describe("多活动：取更优，不叠加", () => {
     expect(promoBadgeText(promo({ audience: "expiring", audience_days: 7, badge_label: "续费 8 折" }))).toBe(
       "限7天内到期 · 续费 8 折",
     );
-    // 定向名单永不公开 → 没有角标
-    expect(promoBadgeText(promo({ audience: "specific", badge_label: "仅限受邀" }))).toBe("");
+    // 定向券只对名单里的人展示，前缀说明"凭什么只给你看"
+    expect(promoBadgeText(promo({ audience: "specific", badge_label: "受邀立减 9 元" }))).toBe(
+      "仅限指定用户 · 受邀立减 9 元",
+    );
   });
 });
 

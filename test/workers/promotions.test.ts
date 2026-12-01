@@ -19,6 +19,8 @@ import type { FakeCfApi } from "./fake-cf-api";
 
 const BASE = "https://crm.test";
 const CSRF = { "x-crm-request": "1" };
+/** 本文件每次运行唯一后缀：避免本地 D1 复用上一次报表用例的固定邮箱/码 */
+const RUN = Date.now().toString(36);
 
 /** dev 种子里管理员口令的哈希（`ops@example.com` / `crm-admin-2026`） */
 const DEV_PASSWORD_HASH =
@@ -26,6 +28,10 @@ const DEV_PASSWORD_HASH =
 
 const PAYER = "promo-payer@test.com";
 const FRIEND = "promo-friend@test.com";
+const REFUND_REFERRAL = "refund-referral@test.com";
+const REPORT_NEW = `report-new-${RUN}@test.com`;
+const REPORT_RENEW = `report-renew-${RUN}@test.com`;
+const REPORT_REFUND = `report-refund-${RUN}@test.com`;
 const REFERRER = "promo-referrer@test.com";
 /** 礼包用例的收件人（网关白名单要一并放行） */
 const GIFT_TO = "gift-receiver@test.com";
@@ -96,7 +102,10 @@ async function login(email: string, referralCode?: string): Promise<string> {
  * 把那个**指定码**直接写进 `promotion_codes`（只为了断言可读，生产走生成接口）。
  */
 async function createPromotion(body: Record<string, unknown>): Promise<number> {
-  const { code, ...rest } = body as { code?: string } & Record<string, unknown>;
+  const { code, targets, ...rest } = body as {
+    code?: string;
+    targets?: number[];
+  } & Record<string, unknown>;
   // v18：没有码的优惠券默认就是「自动生效」（对应 v17 的 code IS NULL）
   const isCoupon = (rest.kind ?? "coupon") === "coupon";
   // v19：自动券必须有角标；默认 `visible:false` —— 展示位只在专门讲展示的用例里开
@@ -116,6 +125,15 @@ async function createPromotion(body: Record<string, unknown>): Promise<number> {
     )
       .bind(promotion.id, code, new Date().toISOString())
       .run();
+  }
+
+  // 定向活动的名单必须在**上线前**写入（上线时名单为空会被 409 挡住）
+  if (Array.isArray(targets) && targets.length) {
+    const put = await adminCall(`/api/admin/promotions/${promotion.id}/targets`, {
+      method: "PUT",
+      body: { customer_ids: targets },
+    });
+    expect(put.status).toBe(200);
   }
 
   const published = await adminCall(`/api/admin/promotions/${promotion.id}/publish`, { method: "POST" });
@@ -191,7 +209,8 @@ beforeAll(async () => {
          NULL, 999, 'live', 'CNY', ?, ?, ?)`,
     ).bind(
       JSON.stringify([
-        PAYER, FRIEND, REFERRER, GIFT_TO, GIFT_SIGNUP, GIFT_NO_SUB,
+        PAYER, FRIEND, REFERRER, REFUND_REFERRAL, REPORT_NEW, REPORT_RENEW, REPORT_REFUND,
+        GIFT_TO, GIFT_SIGNUP, GIFT_NO_SUB,
         GIFT_DAYS_ONLY, GIFT_GB_BASE, GIFT_UNLIMITED, GIFT_FOREVER,
         GIFT_REVIVE, GIFT_REVIVE_DAYS_ONLY,
         REDEEM_WITH_SUB, REDEEM_NEW_USER, REDEEM_NO_PLAN, REDEEM_BRUTE,
@@ -241,16 +260,18 @@ beforeAll(async () => {
   adminCookie = (loginRes.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
   expect(adminCookie).toContain("crm_admin=");
 
-  // 邀请活动：双方各得权益（推荐人 7 天、被邀请人 3 天），**不打折**。
-  // 注意**不给 code** —— 关系层靠 `customers.referral_code`，不靠促销码。
+  // 邀请活动：被邀请人首单优惠券（5 元），推荐人拿 7 天推荐礼包；
+  // 关系层靠 `customers.referral_code`，不是促销码。
   await createPromotion({
     name: "邀请好友",
     kind: "referral",
+    badge_label: "邀请好友首单减 5 元",
     benefit_type: "amount",
-    benefit_value: 500, // 已不参与结算（保留字段只为兼容），见下面的断言
+    benefit_value: 500, // 被邀请人首单折扣
     audience: "new",
     referrer_reward_type: "days",
     referrer_reward_value: 7,
+    // 旧的被邀请人礼包字段：服务端会忽略并清空
     referee_reward_type: "days",
     referee_reward_value: 3,
   });
@@ -371,8 +392,20 @@ describe("/plans 的促销展示位", () => {
     expect(plan?.promo_badge).not.toContain("博主");
   });
 
-  it("定向名单永不公开", async () => {
-    const id = await createPromotion({
+  it("定向券只对名单里的登录用户展示：匿名与名单外都看不到", async () => {
+    const inList = "targeted-in@test.com";
+    const outsider = "targeted-out@test.com";
+    const inToken = await login(inList);
+    const outToken = await login(outsider);
+    const idOf = async (email: string): Promise<number> => {
+      const row = await env.DB.prepare(`SELECT id FROM customers WHERE email = ?`)
+        .bind(email)
+        .first<{ id: number }>();
+      expect(row?.id, `客户应存在：${email}`).toBeTruthy();
+      return row!.id;
+    };
+
+    await createPromotion({
       name: "受邀专享",
       kind: "coupon",
       auto_apply: true,
@@ -381,13 +414,57 @@ describe("/plans 的促销展示位", () => {
       benefit_type: "amount",
       benefit_value: 900,
       badge_label: "受邀立减 9 元",
+      targets: [await idOf(inList)],
     });
-    await adminCall(`/api/admin/promotions/${id}/publish`, { method: "POST" });
 
-    const items = (await (await fetchJson("/api/app/v1/plans")).json()) as PlanItem[];
-    for (const plan of items) {
+    // ① 匿名：定向券不出现（他们仍然会看到"限新用户"那条，但绝不是"受邀"）
+    const anon = (await (await fetchJson("/api/app/v1/plans")).json()) as PlanItem[];
+    for (const plan of anon) {
       expect(plan.promo_badge ?? "").not.toContain("受邀");
     }
+
+    // ② 名单外：同样的原价（走新客券的那条 1200），没有"受邀"
+    const out = (await (await appCall("/api/app/v1/plans", outToken)).json()) as PlanItem[];
+    const outPlan = out.find((p) => p.plan_id === "promo_30d");
+    expect(outPlan?.promo_badge ?? "").not.toContain("受邀");
+    expect(outPlan?.display_price_minor).toBe(1200);
+
+    // ③ 名单内：看到"仅限指定用户"角标，1500 − 900 = 600，与 /quote 一致
+    const mine = (await (await appCall("/api/app/v1/plans", inToken)).json()) as PlanItem[];
+    const myPlan = mine.find((p) => p.plan_id === "promo_30d");
+    expect(myPlan?.promo_badge).toBe("仅限指定用户 · 受邀立减 9 元");
+    expect(myPlan?.display_price_minor).toBe(600);
+    expect(myPlan?.compare_at_price_minor).toBe(1500);
+
+    const q = (await (await appCall("/api/app/v1/quote", inToken, {
+      method: "POST",
+      body: { plan_id: "promo_30d" },
+    })).json()) as { payable_minor: number | null; discount_minor: number };
+    expect(q.discount_minor).toBe(900);
+    expect(q.payable_minor).toBe(600);
+  });
+
+  it("定向券名单为空：不能上线", async () => {
+    const created = await adminCall("/api/admin/promotions", {
+      method: "POST",
+      body: {
+        name: "空名单定向券",
+        kind: "coupon",
+        auto_apply: true,
+        audience: "specific",
+        benefit_type: "amount",
+        benefit_value: 900,
+        badge_label: "受邀立减 9 元",
+      },
+    });
+    expect(created.status).toBe(201);
+    const { promotion } = (await created.json()) as { promotion: { id: number } };
+
+    const published = await adminCall(`/api/admin/promotions/${promotion.id}/publish`, {
+      method: "POST",
+    });
+    expect(published.status).toBe(409);
+    expect(((await published.json()) as { error: string }).error).toBe("promotion_targets_empty");
   });
 });
 
@@ -611,7 +688,7 @@ describe("邀请码（关系层）", () => {
     expect(selfRel?.n).toBe(0);
   });
 
-  it("被邀请人首单支付后，推荐人拿到**一张卡**（不是直接改订阅），领了才到账", async () => {
+  it("被邀请人首单自动用券；支付后推荐人拿一份推荐礼包（不是直接改订阅），领了才到账", async () => {
     // 推荐人先有订阅（没有订阅的人卡是"可见但领不了"，见下一条用例）
     await grantSub(REFERRER);
     const referrer = await env.DB.prepare(`SELECT id FROM customers WHERE email = ?`)
@@ -623,9 +700,35 @@ describe("邀请码（关系层）", () => {
       .bind(referrer!.id)
       .first<{ expires_at: string }>();
 
-    // 好友付款（首单）⇒ 只发卡，**不动推荐人的订阅**
     const friendToken = await login(FRIEND);
+
+    // 被邀请人：首单折扣必须同时出现在定价页和 /quote，不能只在结账时冒出来
+    const quote = (await (await appCall("/api/app/v1/quote", friendToken, {
+      method: "POST",
+      body: { plan_id: "promo_30d" },
+    })).json()) as { discount_minor: number; payable_minor: number; promo_code: string | null };
+    expect(quote.discount_minor).toBe(500);
+    expect(quote.promo_code).toBeNull();
+    const plans = (await (await appCall("/api/app/v1/plans", friendToken)).json()) as {
+      plan_id: string;
+      promo_badge: string | null;
+      display_price_minor: number;
+    }[];
+    const plan = plans.find((p) => p.plan_id === "promo_30d");
+    expect(plan?.promo_badge ?? "").toContain("邀请好友");
+    expect(plan?.display_price_minor).toBe(quote.payable_minor);
+
+    // 好友付款（首单）⇒ 只发推荐人卡，**不动推荐人的订阅**
     await payOrder(friendToken, "promo_30d");
+
+    const order = await env.DB.prepare(
+      `SELECT discount_minor FROM orders
+        WHERE customer_id = (SELECT id FROM customers WHERE email = ?)
+        ORDER BY id DESC LIMIT 1`,
+    )
+      .bind(FRIEND)
+      .first<{ discount_minor: number }>();
+    expect(order?.discount_minor).toBe(500);
 
     const afterPay = await env.DB.prepare(
       `SELECT expires_at FROM platform_subscriptions WHERE customer_id = ?`,
@@ -681,40 +784,168 @@ describe("邀请码（关系层）", () => {
     expect(panel.referral.invited).toBe(1);
     expect(panel.referral.reward_days).toBe(7);
 
-    // ── 被邀请人那一半：也有一张卡（契约 §2.9.9 双方各一张）──
+    // ── 被邀请人不再另发礼包：他只拿首单优惠券 ──
     const friendId = await env.DB.prepare(`SELECT id FROM customers WHERE email = ?`)
       .bind(FRIEND)
       .first<{ id: number }>();
     const friendCard = await env.DB.prepare(
-      `SELECT id, state, role, rewards_json FROM referral_rewards
-        WHERE referrer_id = ? AND role = 'referee'`,
+      `SELECT id FROM referral_rewards WHERE referrer_id = ? AND role = 'referee'`,
     )
       .bind(friendId!.id)
-      .first<{ id: number; state: string; role: string; rewards_json: string }>();
-    expect(friendCard?.state).toBe("pending");
-    expect(JSON.parse(friendCard!.rewards_json)).toEqual({ days: 3, gb: 0 });
-
-    // 他自己在货架上领
-    const claimFriend = await appCall(
-      `/api/app/v1/me/rewards/${friendCard!.id}/claim`,
-      friendToken,
-      { method: "POST" },
-    );
-    expect(claimFriend.status).toBe(200);
-    const friendBody = (await claimFriend.json()) as { ok: boolean; state: string };
-    expect(friendBody.ok).toBe(true);
+      .first<{ id: number }>();
+    expect(friendCard).toBeNull();
   });
 
-  it("邀请**不参与结算**：被邀请人的报价里没有它", async () => {
-    // 这条是 §2.9.3 的直接推论：折扣只能来自券。邀请活动上即便配了 benefit_value，
-    // 也不该进 /quote 的 promo_code。
+  it("同一时间只允许一个生效邀请活动", async () => {
+    const created = await adminCall("/api/admin/promotions", {
+      method: "POST",
+      body: {
+        name: "第二档邀请",
+        kind: "referral",
+        badge_label: "邀请好友首单减 3 元",
+        benefit_type: "amount",
+        benefit_value: 300,
+        referrer_reward_type: "days",
+        referrer_reward_value: 3,
+      },
+    });
+    expect(created.status).toBe(201);
+    const { promotion } = (await created.json()) as { promotion: { id: number } };
+    const published = await adminCall(`/api/admin/promotions/${promotion.id}/publish`, {
+      method: "POST",
+    });
+    expect(published.status).toBe(409);
+    expect(((await published.json()) as { error: string }).error).toBe(
+      "promotion_referral_active",
+    );
+  });
+
+  it("邀请效果：已邀请 / 已首单 / 首单券已用 / 推荐礼包", async () => {
+    const row = await env.DB.prepare(
+      `SELECT id FROM promotions WHERE kind = 'referral' AND status = 'active' LIMIT 1`,
+    ).first<{ id: number }>();
+    const res = await adminCall(`/api/admin/promotions/${row!.id}/referrals`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      stats: {
+        bound: number;
+        first_paid: number;
+        discount_used: number;
+        gifts_pending: number;
+        gifts_claimed: number;
+        gift_days: number;
+      };
+      rows: {
+        referee_email: string;
+        referrer_email: string;
+        discount_used: boolean;
+        gift_state: string | null;
+      }[];
+    };
+    expect(body.stats).toMatchObject({
+      bound: 1,
+      first_paid: 1,
+      discount_used: 1,
+      gifts_pending: 0,
+      gifts_claimed: 1,
+      gift_days: 7,
+    });
+    expect(body.rows[0]?.referee_email).toBe(FRIEND);
+    expect(body.rows[0]?.referrer_email).toBe(REFERRER);
+    expect(body.rows[0]?.discount_used).toBe(true);
+    expect(body.rows[0]?.gift_state).toBe("claimed");
+
+    // 列表行也带汇总，运营不用点进去才知道效果
+    const list = (await (await adminCall("/api/admin/promotions")).json()) as {
+      promotions: {
+        id: number;
+        referral_stats?: { bound: number; first_paid: number; gifts_claimed: number };
+      }[];
+    };
+    expect(list.promotions.find((p) => p.id === row!.id)?.referral_stats).toMatchObject({
+      bound: 1,
+      first_paid: 1,
+      gifts_claimed: 1,
+    });
+  });
+
+  it("首单支付后退款：不恢复首单资格", async () => {
+    const ref = await env.DB.prepare(`SELECT referral_code FROM customers WHERE email = ?`)
+      .bind(REFERRER)
+      .first<{ referral_code: string }>();
+    const email = REFUND_REFERRAL;
+    const token = await login(email, ref!.referral_code);
+
+    // 首单用了邀请券
+    await payOrder(token, "promo_30d");
+    const order = await env.DB.prepare(
+      `SELECT id FROM orders
+        WHERE customer_id = (SELECT id FROM customers WHERE email = ?)
+        ORDER BY id DESC LIMIT 1`,
+    )
+      .bind(email)
+      .first<{ id: number }>();
+    await env.DB.prepare(`UPDATE orders SET status = 'refunded' WHERE id = ?`)
+      .bind(order!.id)
+      .run();
+
+    // 已发的推荐礼包不追回
+    const relation = await env.DB.prepare(
+      `SELECT id FROM referrals WHERE customer_id = (SELECT id FROM customers WHERE email = ?)`,
+    )
+      .bind(email)
+      .first<{ id: number }>();
+    const gift = await env.DB.prepare(
+      `SELECT id, state FROM referral_rewards WHERE referral_id = ? AND role = 'referrer'`,
+    )
+      .bind(relation!.id)
+      .first<{ id: number; state: string }>();
+    expect(gift?.state).toBe("pending");
+
+    // 退款不恢复：邀请券（500）不能再出现，最多只有普通券
+    const quote = (await (await appCall("/api/app/v1/quote", token, {
+      method: "POST",
+      body: { plan_id: "promo_30d" },
+    })).json()) as { discount_minor: number; promo_code: string | null };
+    expect(quote.promo_code).toBeNull();
+    expect(quote.discount_minor).toBeLessThan(500);
+  });
+
+  it("没有生效邀请活动：邀请码静默忽略，不建关系", async () => {
+    const active = await env.DB.prepare(
+      `SELECT id FROM promotions WHERE kind = 'referral' AND status = 'active' LIMIT 1`,
+    ).first<{ id: number }>();
+    const ended = await adminCall(`/api/admin/promotions/${active!.id}/end`, { method: "POST" });
+    expect(ended.status).toBe(200);
+
+    const ref = await env.DB.prepare(`SELECT referral_code FROM customers WHERE email = ?`)
+      .bind(REFERRER)
+      .first<{ referral_code: string }>();
+    const email = "after-end-referral@test.com";
+    await login(email, ref!.referral_code);
+    const relation = await env.DB.prepare(
+      `SELECT 1 AS x FROM referrals WHERE customer_id = (SELECT id FROM customers WHERE email = ?)`,
+    )
+      .bind(email)
+      .first<{ x: number }>();
+    expect(relation).toBeNull();
+  });
+
+  it("没绑定邀请关系的人：没有邀请折扣", async () => {
+    // 邀请折扣靠关系生效，不是匿名码；没绑定的人照原价，promo_code 也为空
     const token = await login("promo-invitee-quote@test.com", undefined);
     const res = await appCall("/api/app/v1/quote", token, {
       method: "POST",
       body: { plan_id: "promo_30d" },
     });
-    const q = (await res.json()) as { promo_code: string | null };
+    const q = (await res.json()) as {
+      promo_code: string | null;
+      discount_minor: number;
+      payable_minor: number;
+    };
     expect(q.promo_code).toBeNull();
+    // 可能有普通新客券，但绝不能是邀请的 500 分折扣
+    expect(q.discount_minor).toBeLessThan(500);
   });
 });
 
@@ -817,7 +1048,7 @@ describe("礼包（gift）", () => {
     expect(Number(orders?.n ?? 0)).toBe(0);
   });
 
-  it("没有订阅也没有载体套餐：不发、给理由、不留任何痕迹", async () => {
+  it("没有订阅：不发、给理由、不留任何痕迹", async () => {
     const promoId = await createPromotion({
       name: "空订阅礼包",
       kind: "gift",
@@ -844,52 +1075,27 @@ describe("礼包（gift）", () => {
     expect(Number(rows?.n ?? 0)).toBe(0);
   });
 
-  it("新客礼包（audience=new）：付款后就没有了（拉取模型的语义）", async () => {
-    const promoId = await createPromotion({
-      name: "新人礼包",
-      kind: "gift",
-      audience: "new",
-      rewards: { gb: 2 },
+  it("礼包不能用 audience=new：发布被 409 拦住", async () => {
+    const created = await adminCall("/api/admin/promotions", {
+      method: "POST",
+      body: {
+        name: "新人礼包",
+        kind: "gift",
+        audience: "new",
+        rewards: { gb: 2 },
+      },
     });
+    expect(created.status).toBe(201);
+    const { promotion } = (await created.json()) as { promotion: { id: number } };
 
-    const email = GIFT_SIGNUP;
-    const token = await login(email);
-    const customerId0 = await customerIdOf(email);
-
-    // 还没付过钱 ⇒ 有资格（货架上看得见）
-    const eligible = async (customerId: number) => {
-      const { checkForCustomer } = await import("../../src/promotions/service");
-      const { PROMOTION_COLUMNS, rowToPromotion } = await import("../../src/promotions/model");
-      const row = await env.DB.prepare(
-        `SELECT ${PROMOTION_COLUMNS} FROM promotions WHERE id = ?`,
-      )
-        .bind(promoId)
-        .first<import("../../src/promotions/model").PromotionRow>();
-      const promo = rowToPromotion(row!);
-      return (await checkForCustomer(env, promo, customerId)).ok;
-    };
-    expect(await eligible(customerId0)).toBe(true);
-
-    await payOrder(token, "promo_30d");
-    const customerId = await customerIdOf(email);
-    // 付过钱就不是新客了
-    expect(await eligible(customerId)).toBe(false);
-
-    // 礼包不再自动"塞"给他，货架上也不再可领
-    const res = await appCall(`/api/app/v1/me/gifts?promotion_id=${promoId}`, token);
-    const body = (await res.json()) as { items: { promotion_id: number; claimable: boolean }[] };
-    const row = body.items.find((i) => i.promotion_id === promoId);
-    expect(row).toBeTruthy(); // 深链能看到
-    expect(row!.claimable).toBe(false); // 但领不了
-
-    const mine = await env.DB.prepare(
-      `SELECT COUNT(*) AS n FROM redemptions WHERE customer_id = ? AND promotion_id = ?`,
-    )
-      .bind(customerId, promoId)
-      .first<{ n: number }>();
-    expect(Number(mine?.n ?? 0)).toBe(0);
+    const published = await adminCall(`/api/admin/promotions/${promotion.id}/publish`, {
+      method: "POST",
+    });
+    expect(published.status).toBe(409);
+    expect(((await published.json()) as { error: string }).error).toBe(
+      "promotion_gift_audience_new",
+    );
   });
-
 
   const subRow = async (customerId: number) => {
     const row = await env.DB.prepare(
@@ -1161,6 +1367,7 @@ describe("兑换码", () => {
     const promoId = await createPromotion({
       name: "国庆福利",
       kind: "gift",
+      visible: false,
       code: "GUOQING7",
       audience: "all",
       rewards: { days: 3, gb: 1 },
@@ -1232,6 +1439,7 @@ describe("兑换码", () => {
     await createPromotion({
       name: "新人 7 天体验",
       kind: "gift",
+      visible: false,
       code: "TRY7DAYS",
       audience: "all",
       rewards: { days: 7 },
@@ -1261,10 +1469,11 @@ describe("兑换码", () => {
     expect(order).toBeNull();
   });
 
-  it("没有订阅又没配载体套餐：200 + 理由，且不生成订单", async () => {
+  it("没有订阅、也没有任何套餐：200 + 理由，且不生成订单", async () => {
     await createPromotion({
       name: "无载体礼包",
       kind: "gift",
+      visible: false,
       code: "NOPLAN99",
       audience: "all",
       rewards: { days: 3 },
@@ -1320,10 +1529,23 @@ describe("批次码", () => {
       body: { count, ...extra },
     });
 
+  it("无码礼包不能发码：409，明确让复制为有码礼包", async () => {
+    const promoId = await createPromotion({
+      name: "无码礼包",
+      kind: "gift",
+      audience: "all",
+      rewards: { days: 1 },
+    });
+    const res = await genCodes(promoId, 1);
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: string }).error).toBe("promotion_no_code_gift");
+  });
+
   it("生成 10 个码：唯一、可列、用量从 0 开始", async () => {
     const promoId = await createPromotion({
       name: "渠道批次礼包",
       kind: "gift",
+      visible: false,
       audience: "all",
       rewards: { days: 1 },
     });
@@ -1346,6 +1568,7 @@ describe("批次码", () => {
     const promoId = await createPromotion({
       name: "批次兑换码",
       kind: "gift",
+      visible: false,
       audience: "all",
       rewards: { days: 2 },
     });
@@ -1384,6 +1607,7 @@ describe("批次码", () => {
     const promoId = await createPromotion({
       name: "作废测试",
       kind: "gift",
+      visible: false,
       audience: "all",
       rewards: { days: 1 },
     });
@@ -1534,5 +1758,495 @@ describe("价格模型（§2.9.3）", () => {
       .bind(body.promotion.id)
       .first<{ max_uses: number | null }>();
     expect(row?.max_uses).toBe(50);
+  });
+});
+
+/**
+ * 发布即冻结：草稿可编辑、发布后规则只读；码只在发布后生成；改规则 = 复制为新草稿。
+ *
+ * 这一组钉住的是**状态与闸门**，不是文案：
+ *   draft → publish → active → end
+ *   草稿没有码；发布后才有码；发布后 PATCH 一律 409。
+ */
+describe("发布即冻结", () => {
+  async function createDraft(body: Record<string, unknown>): Promise<number> {
+    const created = await adminCall("/api/admin/promotions", { method: "POST", body });
+    expect(created.status, JSON.stringify(await created.clone().text())).toBe(201);
+    return ((await created.json()) as { promotion: { id: number } }).promotion.id;
+  }
+
+  const draftCoupon = () =>
+    createDraft({
+      name: "草稿券",
+      kind: "coupon",
+      auto_apply: true,
+      benefit_type: "amount",
+      benefit_value: 300,
+      audience: "all",
+      badge_label: "立减 3 元",
+    });
+
+  it("草稿可改；发布后 PATCH 返回 409", async () => {
+    const id = await draftCoupon();
+    const patchedDraft = await adminCall(`/api/admin/promotions/${id}`, {
+      method: "PATCH",
+      body: { name: "改名后的草稿" },
+    });
+    expect(patchedDraft.status).toBe(200);
+
+    const published = await adminCall(`/api/admin/promotions/${id}/publish`, { method: "POST" });
+    expect(published.status).toBe(200);
+
+    const patchedPublished = await adminCall(`/api/admin/promotions/${id}`, {
+      method: "PATCH",
+      body: { name: "发布后再改" },
+    });
+    expect(patchedPublished.status).toBe(409);
+    expect(((await patchedPublished.json()) as { error: string }).error).toBe("promotion_published");
+  });
+
+  it("草稿不能生成码；发布后才能", async () => {
+    const id = await createDraft({
+      name: "凭码草稿",
+      kind: "coupon",
+      auto_apply: false,
+      benefit_type: "amount",
+      benefit_value: 300,
+      audience: "all",
+    });
+
+    const onDraft = await adminCall(`/api/admin/promotions/${id}/codes`, {
+      method: "POST",
+      body: { count: 2 },
+    });
+    expect(onDraft.status).toBe(409);
+    expect(((await onDraft.json()) as { error: string }).error).toBe("promotion_not_published");
+
+    await adminCall(`/api/admin/promotions/${id}/publish`, { method: "POST" });
+    const afterPublish = await adminCall(`/api/admin/promotions/${id}/codes`, {
+      method: "POST",
+      body: { count: 2 },
+    });
+    expect(afterPublish.status).toBe(201);
+  });
+
+  it("复制为新草稿：规则复制、码与核销不带，定向名单一起复制", async () => {
+    const sourceId = await createPromotion({
+      name: "渠道专属",
+      kind: "coupon",
+      auto_apply: false,
+      benefit_type: "amount",
+      benefit_value: 800,
+      audience: "specific",
+      badge_label: "渠道立减 8 元",
+      targets: [await login("freeze-target@test.com").then(async () => {
+        const row = await env.DB.prepare(`SELECT id FROM customers WHERE email = ?`)
+          .bind("freeze-target@test.com")
+          .first<{ id: number }>();
+        return row!.id;
+      })],
+    });
+    const gen = await adminCall(`/api/admin/promotions/${sourceId}/codes`, {
+      method: "POST",
+      body: { count: 2 },
+    });
+    expect(gen.status).toBe(201);
+
+    const duplicated = await adminCall(`/api/admin/promotions/${sourceId}/duplicate`, { method: "POST" });
+    expect(duplicated.status).toBe(201);
+    const copy = (await duplicated.json()) as {
+      promotion: { id: number; name: string; status: string; auto_apply: boolean; audience: string };
+    };
+    expect(copy.promotion.id).not.toBe(sourceId);
+    expect(copy.promotion.status).toBe("draft");
+    expect(copy.promotion.auto_apply).toBe(false);
+    expect(copy.promotion.name).toContain("副本");
+
+    // 码不复制
+    const copiedCodes = (await (await adminCall(
+      `/api/admin/promotions/${copy.promotion.id}/codes`,
+    )).json()) as { codes: unknown[] };
+    expect(copiedCodes.codes).toHaveLength(0);
+
+    // 名单复制
+    const copiedTargets = (await (await adminCall(
+      `/api/admin/promotions/${copy.promotion.id}/targets`,
+    )).json()) as { customers: { email: string }[] };
+    expect(copiedTargets.customers.map((c) => c.email)).toContain("freeze-target@test.com");
+  });
+
+  it("延期只能往后；没有结束时间不能延期", async () => {
+    const future = new Date(Date.now() + 7 * 86_400_000).toISOString();
+    const later = new Date(Date.now() + 14 * 86_400_000).toISOString();
+    const id = await createPromotion({
+      name: "限时券",
+      kind: "coupon",
+      auto_apply: true,
+      benefit_type: "amount",
+      benefit_value: 300,
+      audience: "all",
+      badge_label: "限时 3 元",
+      ends_at: future,
+    });
+
+    const ok = await adminCall(`/api/admin/promotions/${id}/extend`, {
+      method: "POST",
+      body: { ends_at: later },
+    });
+    expect(ok.status).toBe(200);
+
+    const shorter = await adminCall(`/api/admin/promotions/${id}/extend`, {
+      method: "POST",
+      body: { ends_at: new Date(Date.now() + 86_400_000).toISOString() },
+    });
+    expect(shorter.status).toBe(400);
+
+    const noEnd = await createPromotion({
+      name: "长期券",
+      kind: "coupon",
+      auto_apply: true,
+      benefit_type: "amount",
+      benefit_value: 300,
+      audience: "all",
+      badge_label: "长期 3 元",
+    });
+    const rejected = await adminCall(`/api/admin/promotions/${noEnd}/extend`, {
+      method: "POST",
+      body: { ends_at: later },
+    });
+    expect(rejected.status).toBe(409);
+  });
+
+  it("礼包加名额只能调大；不限名额不需要加", async () => {
+    const id = await createPromotion({
+      name: "限量礼包",
+      kind: "gift",
+      audience: "all",
+      rewards: { days: 3 },
+      max_uses: 10,
+    });
+    const ok = await adminCall(`/api/admin/promotions/${id}/supply`, {
+      method: "POST",
+      body: { max_uses: 20 },
+    });
+    expect(ok.status).toBe(200);
+    const row = await env.DB.prepare(`SELECT max_uses FROM promotions WHERE id = ?`)
+      .bind(id)
+      .first<{ max_uses: number }>();
+    expect(row?.max_uses).toBe(20);
+
+    const smaller = await adminCall(`/api/admin/promotions/${id}/supply`, {
+      method: "POST",
+      body: { max_uses: 5 },
+    });
+    expect(smaller.status).toBe(400);
+
+    const unlimited = await createPromotion({
+      name: "不限量礼包",
+      kind: "gift",
+      audience: "all",
+      rewards: { days: 3 },
+      max_uses: null,
+    });
+    const rejected = await adminCall(`/api/admin/promotions/${unlimited}/supply`, {
+      method: "POST",
+      body: { max_uses: 50 },
+    });
+    expect(rejected.status).toBe(409);
+  });
+
+  it("整批作废：只作废这个批次里可用的码，再作废返回 404", async () => {
+    const id = await createPromotion({
+      name: "批次止损券",
+      kind: "coupon",
+      auto_apply: false,
+      benefit_type: "amount",
+      benefit_value: 300,
+      audience: "all",
+    });
+    const gen = await adminCall(`/api/admin/promotions/${id}/codes`, {
+      method: "POST",
+      body: { count: 5 },
+    });
+    const { batch_id } = (await gen.json()) as { batch_id: string };
+
+    const revoked = await adminCall(`/api/admin/promotions/${id}/codes/revoke`, {
+      method: "POST",
+      body: { batch_id },
+    });
+    expect(revoked.status).toBe(200);
+    expect(((await revoked.json()) as { revoked: number }).revoked).toBe(5);
+
+    const listed = (await (await adminCall(`/api/admin/promotions/${id}/codes`)).json()) as {
+      codes: { status: string }[];
+    };
+    expect(listed.codes.every((c) => c.status === "revoked")).toBe(true);
+
+    const again = await adminCall(`/api/admin/promotions/${id}/codes/revoke`, {
+      method: "POST",
+      body: { batch_id },
+    });
+    expect(again.status).toBe(404);
+  });
+});
+
+/**
+ * 营销报表：只读聚合。
+ *
+ * 这里只钉口径，不重复测前端：
+ *   - 时间窗按 settled_at；
+ *   - 新客/续费按订单支付时是否付过钱；
+ *   - 退款冲减实收但不撤销核销/让利；
+ *   - 礼包只有核销；测试来源不计。
+ */
+describe("营销报表", () => {
+  interface ReportRow {
+    id: number;
+    name: string;
+    kind: string;
+    status: string;
+    redemptions: number;
+    orders: number;
+    revenue_minor: number;
+    discount_minor: number;
+    new_orders: number;
+    renew_orders: number;
+    new_share: number | null;
+    renew_share: number | null;
+  }
+  interface Report {
+    totals: {
+      redemptions: number;
+      orders: number;
+      revenue_minor: number;
+      discount_minor: number;
+      new_orders: number;
+      renew_orders: number;
+      discount_ratio: number | null;
+    };
+    promotions: ReportRow[];
+  }
+
+  const window = () => {
+    const now = Date.now();
+    return {
+      since: new Date(now - 60 * 60 * 1000).toISOString(),
+      until: new Date(now + 60 * 60 * 1000).toISOString(),
+    };
+  };
+
+  const reportOf = async (since?: string, until?: string): Promise<Report> => {
+    const q = new URLSearchParams();
+    if (since) q.set("since", since);
+    if (until) q.set("until", until);
+    const res = await adminCall(`/api/admin/marketing/report?${q}`);
+    expect(res.status).toBe(200);
+    return (await res.json()) as Report;
+  };
+
+  it("券活动：核销 / 订单 / 实收 / 让利 / 新客与续费都进报表", async () => {
+    const code = `REPORT-NEW-${RUN.toUpperCase()}`;
+    const promoId = await createPromotion({
+      name: "报表新客券",
+      code,
+      benefit_type: "amount",
+      benefit_value: 1000,
+      audience: "all",
+    });
+
+    // 续费客户：先直接落一笔历史真实购买，再用券
+    const renewToken = await login(REPORT_RENEW);
+    const renew = await env.DB.prepare(`SELECT id FROM customers WHERE email = ?`)
+      .bind(REPORT_RENEW)
+      .first<{ id: number }>();
+    const priorAt = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+    await env.DB.prepare(
+      `INSERT INTO orders
+         (code, customer_id, plan_id, kind, plan_snapshot, amount_minor, currency,
+          discount_minor, source, payment_method, status, paid_at, created_at, updated_at)
+       VALUES (?, ?, 'promo_30d', 'period', '{}', 1500, 'CNY', 0, 'purchase', 'manual',
+               'paid', ?, ?, ?)`,
+    )
+      .bind(`REPORT-PRIOR-${RUN}`, renew!.id, priorAt, priorAt, priorAt)
+      .run();
+
+    const newToken = await login(REPORT_NEW);
+    const paid = await payOrder(newToken, "promo_30d", code); // 新客 => 首单
+    await payOrder(renewToken, "promo_30d", code); // 有历史购买 => 续费
+    // 测试网关落的是 source=mock；报表把 mock 当测试单排除，这里显式改成真实购买
+    await env.DB.prepare(`UPDATE orders SET source = 'purchase' WHERE promotion_id = ?`)
+      .bind(promoId)
+      .run();
+
+    const w = window();
+    const report = await reportOf(w.since, w.until);
+    const row = report.promotions.find((p) => p.id === promoId);
+    expect(row).toMatchObject({
+      redemptions: 2,
+      orders: 2,
+      new_orders: 1,
+      renew_orders: 1,
+    });
+    expect(row!.revenue_minor).toBeGreaterThan(0);
+    expect(row!.discount_minor).toBe(2000);
+    expect(row!.new_share).toBe(0.5);
+    expect(row!.renew_share).toBe(0.5);
+    expect(paid.amount_minor).toBeGreaterThan(0);
+  });
+
+  it("礼包：只有核销，没有订单/实收/让利，占比为 null", async () => {
+    const promoId = await createPromotion({
+      name: "报表礼包",
+      kind: "gift",
+      audience: "all",
+      rewards: { days: 1, gb: 0 },
+    });
+    const token = await login(GIFT_TO);
+    const claim = await appCall(`/api/app/v1/me/gifts/${promoId}/claim`, token, {
+      method: "POST",
+    });
+    expect(claim.status).toBe(200);
+
+    const w = window();
+    const report = await reportOf(w.since, w.until);
+    const row = report.promotions.find((p) => p.id === promoId);
+    expect(row).toMatchObject({
+      redemptions: 1,
+      orders: 0,
+      revenue_minor: 0,
+      discount_minor: 0,
+      new_orders: 0,
+      renew_orders: 0,
+      new_share: null,
+      renew_share: null,
+    });
+  });
+
+  it("退款：冲减实收，但不撤销核销/让利", async () => {
+    const code = `REPORT-REFUND-${RUN.toUpperCase()}`;
+    const promoId = await createPromotion({
+      name: "报表退款券",
+      code,
+      benefit_type: "amount",
+      benefit_value: 1000,
+      audience: "all",
+    });
+    const token = await login(REPORT_REFUND);
+    const paid = await payOrder(token, "promo_30d", code);
+    await env.DB.prepare(`UPDATE orders SET source = 'purchase' WHERE code = ?`)
+      .bind(paid.order_code)
+      .run();
+    const order = await env.DB.prepare(`SELECT id FROM orders WHERE code = ?`)
+      .bind(paid.order_code)
+      .first<{ id: number }>();
+    await env.DB.prepare(
+      `UPDATE orders SET status = 'refunded', refunded_minor = amount_minor WHERE id = ?`,
+    )
+      .bind(order!.id)
+      .run();
+
+    const w = window();
+    const report = await reportOf(w.since, w.until);
+    const row = report.promotions.find((p) => p.id === promoId);
+    expect(row).toMatchObject({
+      redemptions: 1,
+      orders: 1,
+      revenue_minor: 0,
+      discount_minor: 1000,
+      new_orders: 1,
+      renew_orders: 0,
+    });
+  });
+
+  it("窗口外归零；草稿不出现；已结束出现", async () => {
+    const code = `REPORT-WINDOW-${RUN.toUpperCase()}`;
+    const promoId = await createPromotion({
+      name: "报表窗口券",
+      code,
+      benefit_type: "amount",
+      benefit_value: 1000,
+      audience: "all",
+    });
+    const token = await login(REPORT_NEW);
+    await payOrder(token, "promo_30d", code);
+    await env.DB.prepare(`UPDATE orders SET source = 'purchase' WHERE promotion_id = ?`)
+      .bind(promoId)
+      .run();
+
+    const w = window();
+    const future = new Date(Date.now() + 86_400_000).toISOString();
+    const futureEnd = new Date(Date.now() + 2 * 86_400_000).toISOString();
+    const outside = await reportOf(future, futureEnd);
+    expect(outside.promotions.find((p) => p.id === promoId)).toMatchObject({
+      redemptions: 0,
+      orders: 0,
+      revenue_minor: 0,
+    });
+
+    const draft = await adminCall("/api/admin/promotions", {
+      method: "POST",
+      body: {
+        name: "报表草稿",
+        kind: "coupon",
+        benefit_type: "amount",
+        benefit_value: 100,
+      },
+    });
+    expect(draft.status).toBe(201);
+    const draftId = ((await draft.json()) as { promotion: { id: number } }).promotion.id;
+    const withDraft = await reportOf(w.since, w.until);
+    expect(withDraft.promotions.some((p) => p.id === draftId)).toBe(false);
+
+    const ended = await adminCall(`/api/admin/promotions/${promoId}/end`, { method: "POST" });
+    expect(ended.status).toBe(200);
+    const withEnded = await reportOf(w.since, w.until);
+    const endedRow = withEnded.promotions.find((p) => p.id === promoId);
+    expect(endedRow?.status).toBe("ended");
+  });
+
+  it("测试来源不计入", async () => {
+    const code = `REPORT-SOURCE-${RUN.toUpperCase()}`;
+    const promoId = await createPromotion({
+      name: "报表来源券",
+      code,
+      benefit_type: "amount",
+      benefit_value: 1000,
+      audience: "all",
+    });
+    const token = await login(REPORT_REFUND);
+    const paid = await payOrder(token, "promo_30d", code);
+    await env.DB.prepare(`UPDATE orders SET source = 'mock' WHERE code = ?`)
+      .bind(paid.order_code)
+      .run();
+
+    const w = window();
+    const report = await reportOf(w.since, w.until);
+    expect(report.promotions.find((p) => p.id === promoId)).toMatchObject({
+      redemptions: 0,
+      orders: 0,
+      revenue_minor: 0,
+    });
+  });
+
+  it("非法窗口返回 400", async () => {
+    const res = await adminCall(
+      `/api/admin/marketing/report?since=${encodeURIComponent(new Date().toISOString())}&until=${encodeURIComponent(new Date(0).toISOString())}`,
+    );
+    expect(res.status).toBe(400);
+  });
+
+  it("邀请活动出现在报表里；至少有一笔被邀请人首单", async () => {
+    const referralPromo = await env.DB.prepare(
+      `SELECT id FROM promotions WHERE kind = 'referral' AND status IN ('active','ended')
+        ORDER BY id DESC LIMIT 1`,
+    ).first<{ id: number }>();
+    await env.DB.prepare(`UPDATE orders SET source = 'purchase' WHERE promotion_id = ?`)
+      .bind(referralPromo!.id)
+      .run();
+    const w = window();
+    const report = await reportOf(w.since, w.until);
+    const referral = report.promotions.find((p) => p.kind === "referral");
+    expect(referral).toBeDefined();
+    expect(referral!.orders).toBeGreaterThanOrEqual(1);
   });
 });

@@ -47,3 +47,32 @@ export function parseGatewayRoute(path: string): GatewayRoute | null {
 }
 
 export const GATEWAY_LIST_PATH = "/payments/gateways";
+
+/**
+ * 套餐路由（列表 / 新建 / 编辑）。
+ *
+ * 实现在纯模块 `./plan-route`（可在 Node 单测里直接 import），这里只做 re-export，
+ * 让页面与网关一样统一从 `nav` 取路由。
+ */
+export {
+  PLAN_LIST_PATH,
+  PLAN_NEW_PATH,
+  planEditPath,
+  parsePlanRoute,
+  type PlanRoute,
+} from "./plan-route";
+
+/**
+ * 营销活动路由（优惠券 / 礼包 / 邀请返利：列表、新建、编辑）。
+ * 实现在纯模块 `./promotion-route`，这里只做 re-export，页面统一从 `nav` 取路由。
+ */
+export {
+  PROMOTION_KINDS,
+  parsePromotionRoute,
+  promotionDetailPath,
+  promotionEditPath,
+  promotionListPath,
+  promotionNewPath,
+  type PromotionKindKey,
+  type PromotionRoute,
+} from "./promotion-route";

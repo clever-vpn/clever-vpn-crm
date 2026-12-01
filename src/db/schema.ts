@@ -672,7 +672,11 @@ export const promotions = sqliteTable(
      * 所有活动都“没有 code”了，必须显式声明。礼包 / 邀请恒为 0。
      */
     auto_apply: integer("auto_apply").notNull().default(0),
-    /** 后台可见名称，不下发给用户 */
+    /**
+     * 活动名称。
+     * - 优惠券：后台可见，不下发给用户（结账文案用角标）。
+     * - 礼包：用户可见（「我的礼包」货架标题、领取快照、通知）。
+     */
     name: text("name").notNull(),
     /** coupon（改金额） | gift（改权益） | referral（关系）—— 见 `clients.md` §2.9 */
     kind: text("kind").notNull().default("coupon"),
@@ -698,7 +702,7 @@ export const promotions = sqliteTable(
     limit_plan_ids: text("limit_plan_ids").notNull().default("[]"),
     /**
      * 人群：all | new | existing | expiring | expired | specific（契约 §2.9.6）。
-     * 取代早期的 boolean `first_purchase_only` —— 布尔表达不了「老客 / 快到期」。
+     * 礼包不能用 `new`：礼包只加在已有订阅上，新客没有订阅，领不了。
      */
     audience: text("audience").notNull().default("all"),
     /** audience=expiring 时必填：到期前 N 天内（1–90） */
@@ -723,12 +727,19 @@ export const promotions = sqliteTable(
     notify: integer("notify").notNull().default(0),
     /** 角标文案，如"限时 8 折"；NULL = 列表页不展示 */
     badge_label: text("badge_label"),
-    /** 是否公开展示（0 = 定向活动，只能靠码命中） */
+    /**
+     * 礼包的**类型**：1 = 无码（上货架），0 = 有码（不上架，凭码兑换）。
+     * 定向由 `audience='specific'` 决定，跟这个字段无关。
+     * 券：自动券恒为 1（必须上墙），凭码券恒为 0。
+     */
     visible: integer("visible").notNull().default(1),
     /** kind=referral：给推荐人的奖励类型 days | gb | none */
     referrer_reward_type: text("referrer_reward_type"),
     referrer_reward_value: real("referrer_reward_value"),
-    /** 被邀请人拿到的权益（同样只送天数 / 流量，不打折） */
+    /**
+     * 旧字段：被邀请人的旧礼包卡。v24 起不再使用 —— 被邀请人的奖励是 `benefit_*` 首单优惠券；
+     * 老数据的 referee 卡仍保留可领，但新活动不再发。
+     */
     referee_reward_type: text("referee_reward_type"),
     referee_reward_value: real("referee_reward_value"),
     /** draft | active | ended */
@@ -788,7 +799,7 @@ export const referrals = sqliteTable(
 );
 
 /**
- * 推荐奖励卡 = **推荐人还没领的那份奖励**（契约 `clients.md` §2.9.9）。
+ * 推荐礼包 = **推荐人还没领的那份推荐礼包**（契约 `clients.md` §2.9.9）。
  *
  * v23 之前推荐人奖励是"好友付首单 ⇒ 立刻改推荐人的订阅"，两个问题：
  *   1. 推荐人根本不知道发生了什么（权益悄悄变了）；
@@ -805,11 +816,10 @@ export const referralRewards = sqliteTable(
   "referral_rewards",
   {
     id: integer("id").primaryKey({ autoIncrement: true }),
-    /** 一条邀请关系最多两张卡（推荐人 / 被邀请人各一张） */
+    /** 一条邀请关系一份推荐人礼包；早期还有被邀请人卡（role=referee），新数据不再发 */
     referral_id: integer("referral_id").notNull(),
     /**
-     * 卡的主人。早期只有推荐人有卡，所以列名是 `referrer_id`；
-     * 现在双方各一张，这一列的含义是"发给谁"。
+     * 卡的主人。列名沿用 `referrer_id`；早期双方各一张，v24 起只给推荐人发。
      */
     referrer_id: integer("referrer_id").notNull(),
     /** referrer | referee —— 与 `referral_id` 一起构成幂等键 */

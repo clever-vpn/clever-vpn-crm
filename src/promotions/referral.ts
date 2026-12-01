@@ -9,7 +9,10 @@
  *   2. **只在建号那一刻生效**：已注册用户再次传码不报错、也不改关系。
  *   3. **奖励只给权益**（天数 / 流量），不给现金 —— 避免佣金提现那套合规问题。
  *
- * 奖励给的是**推荐人**，触发条件是**被邀请人首单支付成功**（未付款不结奖，防刷）。
+ * 奖励分两边：
+ *   - **被邀请人**：首单在报价/结账时自动折扣（`benefit_*`，不需要输码）；
+ *   - **推荐人**：被邀请人首单支付成功后拿一份推荐礼包，自己领（未付款不结奖，防刷）。
+ * 同一时间只允许一个生效邀请活动；没有生效活动时，邀请码直接忽略，不建关系。
  */
 import { PROMOTION_COLUMNS, rowToPromotion } from "./model";
 import { createRewardCard } from "./reward";
@@ -70,7 +73,10 @@ export async function ensureReferralCode(env: Env, customerId: number): Promise<
   return null;
 }
 
-/** 当前生效的邀请活动（最近创建的那个）；没有就返回 null（只记关系，不发奖励） */
+/**
+ * 当前生效的邀请活动（最近创建的那个）。
+ * 同一时间只允许一个（后台发布闸门保证）；没有生效活动时不建立关系。
+ */
 async function activeReferralPromotion(env: Env): Promise<Promotion | null> {
   const row = await env.DB.prepare(
     `SELECT ${PROMOTION_COLUMNS} FROM promotions
@@ -103,12 +109,15 @@ export async function bindReferral(
     .first<{ id: number }>();
   if (!referrer) return false;
 
+  // 没有生效的邀请规则就没有奖励；此时忽略邀请码，不留下"永远不发奖"的关系
   const promo = await activeReferralPromotion(env);
+  if (!promo) return false;
+
   await env.DB.prepare(
     `INSERT OR IGNORE INTO referrals (customer_id, referrer_id, promotion_id, code, created_at)
      VALUES (?, ?, ?, ?, ?)`,
   )
-    .bind(opts.customerId, referrer.id, promo?.id ?? null, code, (opts.now ?? new Date()).toISOString())
+    .bind(opts.customerId, referrer.id, promo.id, code, (opts.now ?? new Date()).toISOString())
     .run();
   return true;
 }
@@ -208,8 +217,6 @@ export async function rewardReferrer(
     : null;
   const refType = (promo?.referrer_reward_type as ReferralReward["type"] | null) ?? "none";
   const refValue = promo?.referrer_reward_value ?? 0;
-  const refereeType = (promo?.referee_reward_type as ReferralReward["type"] | null) ?? "none";
-  const refereeValue = promo?.referee_reward_value ?? 0;
 
   /** 只认"天数 / 流量"两种权益，且必须 > 0 */
   const rewardsOf = (t: ReferralReward["type"] | null, v: number) => {
@@ -219,19 +226,13 @@ export async function rewardReferrer(
   };
 
   const referrerRewards = rewardsOf(refType, refValue);
-  const refereeRewards = rewardsOf(refereeType, refereeValue);
   const promotionId = ref.promotion_id ?? promo?.id ?? 0;
   const meta = { promotionName: promo?.name ?? null, promotionBadge: promo?.badge_label ?? null };
 
-  // ── v23：**双方各发一张卡，自己来领**（契约 §2.9.9）──
-  //
-  // 为什么不直接改订阅：直接加有两个毛病 ——
-  //   1. 用户不知道发生了什么（权益悄悄变了，没有"我去领一下"的爽感）；
-  //   2. 绕过了礼包那套「这份订阅收不收得下」的判断，给不限量用户送 GB
-  //      会把不限量写成"20GB 上限"（真实事故）。
-  //
-  // 为什么不再给被邀请人折扣：折扣是"用户没动手、金额就变了"，与 §2.9.3 的定价规则
-  // 冲突（而且会和"限新用户"的券打架）。邀请只送权益。
+  // 被邀请人的奖励是**首单优惠券**（在报价/结账时直接生效），不再另发礼包；
+  // 这里只给推荐人发一份推荐礼包（内部卡），推荐人自己领。发礼包而不是直接改订阅：
+  //   1. 推荐人知道"我有一份奖励可以领"；
+  //   2. 走礼包同一套「这份订阅收不收得下」的判断，不会把不限量写成有上限。
   let createdAny = false;
   if (referrerRewards) {
     const cardId = await createRewardCard(env, {
@@ -244,18 +245,6 @@ export async function rewardReferrer(
       now,
     });
     createdAny = cardId !== null;
-  }
-  if (refereeRewards) {
-    const cardId = await createRewardCard(env, {
-      referralId: ref.id,
-      beneficiaryId: opts.referredCustomerId,
-      role: "referee",
-      promotionId,
-      rewards: refereeRewards,
-      ...meta,
-      now,
-    });
-    createdAny = cardId !== null || createdAny;
   }
 
   // 记下"已经发过卡"，让本函数对重复通知幂等（`referrals.rewarded_at IS NULL`）

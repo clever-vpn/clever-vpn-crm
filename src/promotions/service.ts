@@ -90,11 +90,13 @@ async function targetedOf(
   return out;
 }
 
-/** 客户侧的事实：首单?、注册几天?、有没有在用订阅?、还有几天到期?（匿名时都是 null） */
+/** 客户侧的事实：首单?、注册几天?、有没有在用订阅?、有没有订阅过?、还有几天到期?（匿名时都是 null） */
 type CustomerFacts = {
   first_purchase: boolean | null;
   customer_age_days: number | null;
   has_active_sub: boolean | null;
+  /** 曾经有过订阅（订阅行还在，或付过钱）—— 区分「已结束」与「从没订阅过」 */
+  ever_subscribed: boolean | null;
   days_to_expiry: number | null;
 };
 
@@ -102,6 +104,7 @@ const ANON_FACTS: CustomerFacts = {
   first_purchase: null,
   customer_age_days: null,
   has_active_sub: null,
+  ever_subscribed: null,
   days_to_expiry: null,
 };
 
@@ -117,6 +120,8 @@ async function customerFacts(env: Env, customerId: number | null, now: Date): Pr
 
   // "付过钱"的口径：**真的收过钱**才算。0 元单（赠单 / 注册试用）不算 ——
   // 否则用户一领试用就失去所有新人优惠，而那正是最需要优惠的转化时刻（I5 也规定赠单不计收入）。
+  // 退款不恢复首单资格：全额/部分退款仍算付过钱（已确认的业务规则），首单券不会重新可用。
+  // 已发出的推荐礼包同样不追回：退款只处理订单/订阅，不动 `referral_rewards`。
   const paid = await env.DB.prepare(
     `SELECT 1 AS x FROM orders
       WHERE customer_id = ? AND amount_minor > 0
@@ -147,17 +152,35 @@ async function customerFacts(env: Env, customerId: number | null, now: Date): Pr
     first_purchase: !paid,
     customer_age_days: ageDays,
     has_active_sub: hasActive,
+    // 有订阅行（含已过期 / 试用 / 冻结）或付过钱 ⇒ 曾经订阅过。
+    // 只看 `has_active_sub` 会把"从没订阅过"也算进「已过期（召回）」。
+    ever_subscribed: sub !== null || Boolean(paid),
     days_to_expiry: hasActive ? daysToExpiry : null,
   };
 }
 
-/** 该客户绑定的邀请活动（`referrals.promotion_id`）；没有绑定就是 null */
-async function referralPromotionId(env: Env, customerId: number | null): Promise<number | null> {
+/**
+ * 该客户绑定的邀请活动。
+ *
+ * 绑定成功后规则就冻结了：即使活动后来被结束，被邀请人的**首单折扣**仍按原规则兑现；
+ * 结束只停止新绑定。所以这里不看 status，直接把绑定规则当成可用规则返回。
+ * 没有绑定 / 规则已被删除 → null。
+ */
+async function boundReferralPromotion(
+  env: Env,
+  customerId: number | null,
+): Promise<Promotion | null> {
   if (customerId === null) return null;
-  const row = await env.DB.prepare(`SELECT promotion_id FROM referrals WHERE customer_id = ?`)
+  const row = await env.DB.prepare(
+    `SELECT ${PROMOTION_COLUMNS} FROM promotions
+      WHERE id = (SELECT promotion_id FROM referrals WHERE customer_id = ? LIMIT 1)`,
+  )
     .bind(customerId)
-    .first<{ promotion_id: number | null }>();
-  return row?.promotion_id ?? null;
+    .first<PromotionRow>();
+  if (!row) return null;
+  const promo = rowToPromotion(row);
+  // 旧数据可能带时间窗；邀请的生命周期用发布/结束控制，不用时间窗
+  return { ...promo, status: "active", starts_at: null, ends_at: null };
 }
 
 function contextFor(
@@ -176,6 +199,7 @@ function contextFor(
     first_purchase: facts.first_purchase,
     customer_age_days: facts.customer_age_days,
     has_active_sub: facts.has_active_sub,
+    ever_subscribed: facts.ever_subscribed,
     days_to_expiry: facts.days_to_expiry,
     targeted,
     uses_total: uses.total,
@@ -300,10 +324,10 @@ export async function resolvePromotion(
 
   const active = await allActivePromotions(env);
   const facts = await customerFacts(env, opts.customerId, now);
-  const referralId = await referralPromotionId(env, opts.customerId);
+  const boundReferral = await boundReferralPromotion(env, opts.customerId);
 
   const auto = active.filter((p) => p.auto_apply && p.kind === "coupon");
-  const referral = referralId === null ? [] : active.filter((p) => p.id === referralId);
+  const referral = boundReferral ? [boundReferral] : [];
   // 只有 coupon 能当代码用：referral 活动靠**关系**生效，它的码没法也不应该被
   // 任何人拿去直接抵扣（否则等于一个匿名优惠码 + 不产生归因）
   // 用户输入的码可能是**主码**，也可能是**批次码**（契约 §2.9.7）——
@@ -400,9 +424,10 @@ export async function resolveForPlans(
   const now = opts.now ?? new Date();
 
   const active = await allActivePromotions(env);
-  // **邀请不参与结算**：它只送权益（各发一张奖励卡），不产生折扣。
-  // 让它进来会和"限新用户"的券打架 —— 两个折扣源取更优，用户无法解释自己为什么便宜了。
+  // 被邀请人的首单折扣和自动券一样，是定价页的折扣候选；两者仍是"取更优、不叠加"。
   const candidates = active.filter((p) => p.auto_apply && p.kind === "coupon");
+  const boundReferral = await boundReferralPromotion(env, opts.customerId);
+  if (boundReferral) candidates.push(boundReferral);
   if (!candidates.length) return out;
 
   const facts = await customerFacts(env, opts.customerId, now);
@@ -453,6 +478,7 @@ function audienceBestCase(p: Promotion): CustomerFacts {
     first_purchase: false,
     customer_age_days: 0,
     has_active_sub: false,
+    ever_subscribed: false,
     days_to_expiry: null,
   };
   switch (p.audience) {
@@ -462,7 +488,8 @@ function audienceBestCase(p: Promotion): CustomerFacts {
     case "expiring":
       return { ...base, has_active_sub: true, days_to_expiry: 1 };
     case "expired":
-      return base;
+      // "订阅已结束"的匿名最优情形：曾经订阅过、当前已结束
+      return { ...base, ever_subscribed: true };
     default:
       return base;
   }
@@ -477,6 +504,10 @@ function audienceBestCase(p: Promotion): CustomerFacts {
  *   - 匿名访客：按该人群的最优情形判定，并把条件写进角标前缀
  *
  * 名额用完 / 未开始 / 已过期 / 门槛不到 / 套餐不适用 → 一律不出现（角标是承诺）。
+ *
+ * 定向券（`audience='specific'`）也在候选里：它对**名单里的登录用户**就是一条正常
+ * 的站内券（带"仅限指定用户"前缀）。名单外的人、匿名访客会在 `checkPromotion`
+ * 里被 `targeted=false` 挡掉，因此看不到也拿不到。
  */
 export async function planPromos(
   env: Env,
@@ -486,8 +517,10 @@ export async function planPromos(
   if (!opts.plans.length) return out;
   const now = opts.now ?? new Date();
 
-  // 只有自动生效的券才有展示位：凭码券是站外渠道（模型见 `canAppearInList`）
+  // 自动券有展示位；已绑定邀请的客户，定价页还要显示被邀请人的首单折扣。
   const candidates = (await allActivePromotions(env)).filter(canAppearInList);
+  const boundReferral = await boundReferralPromotion(env, opts.customerId);
+  if (boundReferral) candidates.push(boundReferral);
   if (!candidates.length) return out;
 
   const facts = opts.customerId === null ? null : await customerFacts(env, opts.customerId, now);

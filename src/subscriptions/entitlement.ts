@@ -47,7 +47,7 @@ export function isExpired(sub: Pick<Subscription, "expires_at">, now: Date = new
  * | `traffic_remaining_gb` | `gb`（旧余额作废） |
  *
  * `gb = 0` 时不动流量字段：调用方（礼包）已经要求过期用户必须天数 + 流量齐备，
- * 而"只给天数"的路径（推荐奖励卡）宁可留着旧额度，也不能把它写成 0 或 NULL
+ * 而"只给天数"的路径（推荐礼包）宁可留着旧额度，也不能把它写成 0 或 NULL
  * —— 写成 NULL 等于凭空给了不限量。
  */
 export function reviveSnapshot(

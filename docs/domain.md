@@ -264,8 +264,8 @@ POST /api/admin/subscriptions/adjust
 | 项 | 规则 |
 |---|---|
 | 数量 | **全库最多一个**（`plans.trial = 1`，部分唯一索引 `uq_plans_trial`） |
-| 形态 | 必须是 `period`；`price_minor` 强制 0；`visibility` 强制 `hidden` |
-| 能否买 | **不能**。`POST /orders` 命中试用套餐一律 403（否则就是绕开注册的 0 元购买入口） |
+| 形态 | 必须是 `period`；`price_minor` 强制 0；`visibility` 强制 `hidden`（后台不再单独设置上架方式，勾「免费试用」即可） |
+| 能否买 | **不能**。`POST /orders` 命中试用套餐一律 403（否则就是绕开注册的 0 元购买入口）；内购反查也只认 `public + trial=0` |
 | 何时开通 | 新客户**注册成功**时自动开通（`/auth/verify` 建号后） |
 | 走网关吗 | 不走。但**要走同一条发放链路**：0 元 `source='signup'` 订单 → 建订阅 → 建 cf-api 客户（失败停在 `provisioning`，由 `retryProvisioning` 重试） |
 | 幂等 | 一个客户只有一行订阅；`source='signup'` 的订单只可能有一张 ⇒ 重复调用不会双开 |

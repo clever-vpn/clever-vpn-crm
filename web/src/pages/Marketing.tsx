@@ -24,7 +24,11 @@ const TOOLS: Tool[] = [
     name: "优惠券",
     effect: "改订单金额",
     what: "让这一单少付钱。应付变小，未来残值也跟着变小。",
-    bullets: ["自动生效（打开就看见，不用码）", "凭码使用（投放给渠道 / 群 / 博主）", "人群：新人 / 老客 / 快到期 / 点名"],
+    bullets: [
+      "自动展示（不用码，定价页直接折后价）",
+      "凭码使用（发布后发码给渠道 / 群 / 博主）",
+      "发布即冻结，改规则=复制为新草稿",
+    ],
     href: "/marketing/coupons",
     ready: true,
   },
@@ -32,15 +36,23 @@ const TOOLS: Tool[] = [
     name: "礼包",
     effect: "改订阅权益",
     what: "钱不变，白送天数或流量。折扣与赠送分开记账，残值不受影响。",
-    bullets: ["送天数 / 送流量（两个维度各改各的）", "注册即送（首单开通后自动发）", "到期前自动送（挽回）/ 手动发给指定客户"],
+    bullets: [
+      "无码礼包：上货架，够格的人自己领",
+      "有码礼包：不上架，发码给渠道 / 实体卡，凭码兑换",
+      "送天数 / 送流量；发布即冻结，改规则=复制为新草稿",
+    ],
     href: "/marketing/gifts",
     ready: true,
   },
   {
     name: "邀请返利",
     effect: "建立归因",
-    what: "唯一能回答「谁拉来的」的东西。被邀请人拿首单权益，邀请人拿权益。",
-    bullets: ["邀请码选填，永不强制", "双向奖励：天数 / 流量", "不做佣金提现"],
+    what: "唯一能回答「谁拉来的」的东西。被邀请人首单自动用券，邀请人拿推荐礼包。",
+    bullets: [
+      "被邀请人首单自动优惠",
+      "邀请人首单后拿推荐礼包，自己领",
+      "邀请码选填；不做佣金提现",
+    ],
     href: "/marketing/referrals",
     ready: true,
   },
@@ -72,7 +84,7 @@ export default function Marketing() {
   const active = items.filter((p) => p.status === "active");
   const drafts = items.filter((p) => p.status === "draft");
   const uses = items.reduce((sum, p) => sum + (p.uses ?? 0), 0);
-  // 让利 = 每次核销的实际减免之和（amount 直接相加；percent 按"平均一单"无法还原，单独标注）
+  // 让利 = 每次使用/领取的实际减免之和（amount 直接相加；percent 按"平均一单"无法还原，单独标注）
   const amountOff = items
     .filter((p) => p.benefit_type === "amount")
     .reduce((sum, p) => sum + p.benefit_value * (p.uses ?? 0), 0);
@@ -123,7 +135,7 @@ export default function Marketing() {
             <strong style={{ fontSize: 22 }}>{drafts.length}</strong>
           </div>
           <div>
-            <div className="hint">累计核销</div>
+            <div className="hint">累计使用/领取</div>
             <strong style={{ fontSize: 22 }}>{uses}</strong>
           </div>
           <div>
@@ -133,8 +145,8 @@ export default function Marketing() {
           </div>
         </div>
         <p className="hint" style={{ marginTop: 10 }}>
-          核销数是「已支付订单上的使用次数」——下单不算、退款会标记作废。更细的按活动效果报表还在
-          <a href={PANEL_BASE + "/marketing/report"}> 营销报表</a>（未上线）。
+          使用/领取数是「用券次数 + 礼包领取次数」——下单不算、退款冲减实收但不撤销使用/领取。按活动的效果见
+          <a href={PANEL_BASE + "/marketing/report"}> 营销报表</a>。
         </p>
       </div>
     </div>

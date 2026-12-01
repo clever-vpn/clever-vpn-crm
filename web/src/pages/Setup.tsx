@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Alert, Button, Col, Form, Input, Row, Typography } from "antd";
 import { KeyOutlined, LockOutlined, MailOutlined } from "@ant-design/icons";
 import { ApiError, api, type Bootstrap } from "../api";
+import brandMarkUrl from "../assets/brand-mark-white.svg?url";
 import Turnstile from "../Turnstile";
 
 /**
@@ -64,20 +65,13 @@ export default function Setup({
             background: "linear-gradient(160deg, #2a2260 0%, #1b2337 58%, #141a2b 100%)",
           }}
         >
-          <div
-            style={{
-              width: 44,
-              height: 44,
-              borderRadius: 12,
-              display: "grid",
-              placeItems: "center",
-              background: "linear-gradient(135deg, #6d4aff, #b06bff)",
-              marginBottom: 22,
-              fontWeight: 700,
-            }}
-          >
-            CV
-          </div>
+          <img
+            src={brandMarkUrl}
+            width={44}
+            height={44}
+            alt=""
+            style={{ display: "block", marginBottom: 22 }}
+          />
           <Typography.Title level={2} style={{ color: "#fff", margin: 0 }}>
             首次初始化
           </Typography.Title>
