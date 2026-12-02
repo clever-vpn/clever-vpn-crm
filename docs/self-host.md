@@ -198,6 +198,10 @@ curl -s https://<worker>.workers.dev/__version   # code/contract/tenant
 - Cloudflare 控制台的 D1 页面有 **Time Travel**（Free 7 天 / Paid 30 天）可回滚
 - 想搬到我们的托管 CRM：把 `backup.sql` 交给我们导入即可（schema 同版本）
 
+> **从托管 Panel 迁到自部署**：Panel 页「导出数据」下载 `*.sql` → 新建空 D1 后
+> `npx wrangler d1 execute <db> --remote --file=backup.sql` → 用**新的** `APP_SECRET`
+> 部署；支付/商店/cf-api token 的密文解不开，需在后台重填。
+
 ## 常见问题
 
 | 现象 | 原因 |
