@@ -6,7 +6,9 @@
  *   2. **账号绑定**：`appAccountToken` / `obfuscatedAccountId` 必须等于当前用户 `uuid`；
  *   3. **幂等**：同一笔交易重复提交返回同一个 `order_code`，不重复发放；
  *   4. **别人的交易** ⇒ `receipt_already_used`；
- *   5. Google 的 `consume` 由 CRM 在落库之后调（漏了 3 天自动退款）。
+ *   5. Google 的 `consume` 由 CRM 在落库之后调（漏了 3 天自动退款）；
+ *   6. 商店购买通知（ASSN `ONE_TIME_CHARGE` / RTDN type 1）只当触发器，落单走**同一条**
+ *      路径；consume 失败会排下一轮 cron 重试。
  */
 import { exports as rawExports } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -58,8 +60,12 @@ function installFakeStores(opts: {
   environment?: string;
   revoked?: boolean;
   purchaseState?: number;
+  consumptionState?: number;
+  /** 前 N 次 consume 失败（用于验证 "paid 但 consume 失败" 的重试路径） */
+  consumeFailures?: number;
 }) {
   const calls: string[] = [];
+  let consumeFailures = opts.consumeFailures ?? 0;
   const realFetch = globalThis.fetch;
   const fake = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === "string" ? input : input.toString();
@@ -88,12 +94,17 @@ function installFakeStores(opts: {
       });
     }
     if (url.endsWith(":consume")) {
+      if (consumeFailures > 0) {
+        consumeFailures -= 1;
+        return new Response(JSON.stringify({ error: { message: "try again" } }), { status: 500 });
+      }
       return new Response("{}", { status: 200 });
     }
     if (url.includes("/purchases/products/")) {
       return new Response(
         JSON.stringify({
           purchaseState: opts.purchaseState ?? 0,
+          consumptionState: opts.consumptionState ?? 0,
           obfuscatedExternalAccountId: opts.accountToken,
         }),
         { status: 200, headers: { "content-type": "application/json" } },
@@ -106,6 +117,29 @@ function installFakeStores(opts: {
     calls,
     restore: () => {
       (globalThis as unknown as Record<string, unknown>).fetch = realFetch;
+    },
+  };
+}
+
+/** ASSN V2 报文：外层只带类型，交易号在 `data.signedTransactionInfo` 里 */
+function fakeAssn(notificationType: string, transactionId: string): { signedPayload: string } {
+  const signedTransactionInfo = `h.${b64url(JSON.stringify({ transactionId }))}.s`;
+  return {
+    signedPayload: `h.${b64url(
+      JSON.stringify({ notificationType, data: { signedTransactionInfo } }),
+    )}.s`,
+  };
+}
+
+/** RTDN Pub/Sub push 报文：`message.data` 是 base64(JSON) */
+function fakeRtdn(
+  notificationType: number,
+  purchaseToken: string,
+  sku: string,
+): { message: { data: string } } {
+  return {
+    message: {
+      data: btoa(JSON.stringify({ oneTimeProductNotification: { notificationType, purchaseToken, sku } })),
     },
   };
 }
@@ -399,6 +433,233 @@ describe("POST /orders/iap", () => {
       expect(stores.calls.some((c) => c.endsWith(":consume"))).toBe(true);
     } finally {
       stores.restore();
+    }
+  });
+
+  it("Apple 购买通知 ⇒ 落单；重复通知与客户端补交返回同一单", async () => {
+    const stores = installFakeStores({ productId: "p.iap.30d", accountToken: customerUuid });
+    const transactionId = "2000000401";
+    try {
+      const res = await call("/api/app/v1/webhooks/apple/assn", {
+        method: "POST",
+        body: fakeAssn("ONE_TIME_CHARGE", transactionId),
+      });
+      expect(res.status).toBe(200);
+      const first = (await res.json()) as {
+        result?: { ok: boolean; orderCode: string; status: string };
+      };
+      expect(first.result?.ok).toBe(true);
+      const orderCode = first.result?.orderCode ?? "";
+      expect(orderCode).toBeTruthy();
+
+      const row = await env.DB.prepare(
+        `SELECT status, source, payment_method, amount_minor FROM orders WHERE iap_key = ?`,
+      )
+        .bind(`apple:${transactionId}`)
+        .first<{ status: string; source: string; payment_method: string; amount_minor: number }>();
+      expect(row?.status).not.toBe("pending");
+      expect(row).toMatchObject({ source: "iap", payment_method: "apple", amount_minor: 1500 });
+
+      // 商店重投同一通知
+      const again = await call("/api/app/v1/webhooks/apple/assn", {
+        method: "POST",
+        body: fakeAssn("ONE_TIME_CHARGE", transactionId),
+      });
+      expect(again.status).toBe(200);
+      expect(((await again.json()) as { result: { orderCode: string } }).result.orderCode).toBe(
+        orderCode,
+      );
+
+      // 客户端补交同一个凭据
+      const client = await call("/api/app/v1/orders/iap", {
+        method: "POST",
+        token: TOKEN,
+        body: {
+          platform: "apple",
+          product_id: "p.iap.30d",
+          receipt: fakeAppleReceipt(transactionId),
+        },
+      });
+      expect(client.status).toBe(200);
+      expect(((await client.json()) as { order_code: string }).order_code).toBe(orderCode);
+
+      const count = await env.DB.prepare(
+        `SELECT COUNT(*) AS n FROM orders WHERE iap_key = ?`,
+      )
+        .bind(`apple:${transactionId}`)
+        .first<{ n: number }>();
+      expect(Number(count?.n ?? 0)).toBe(1);
+    } finally {
+      stores.restore();
+    }
+  });
+
+  it("Google 购买通知 ⇒ 落单并 consume；重复通知不重复落单", async () => {
+    const stores = installFakeStores({ productId: "p.iap.30d", accountToken: customerUuid });
+    const token = "token-notify-1";
+    try {
+      const res = await call("/api/app/v1/webhooks/google/rtdn", {
+        method: "POST",
+        body: fakeRtdn(1, token, "p.iap.30d"),
+      });
+      expect(res.status).toBe(200);
+      const first = (await res.json()) as { result?: { ok: boolean; orderCode: string } };
+      expect(first.result?.ok).toBe(true);
+      const orderCode = first.result?.orderCode ?? "";
+      expect(orderCode).toBeTruthy();
+      expect(stores.calls.some((c) => c.endsWith(":consume"))).toBe(true);
+
+      const row = await env.DB.prepare(
+        `SELECT status, next_poll_at FROM orders WHERE iap_key = ?`,
+      )
+        .bind(`google:${token}`)
+        .first<{ status: string; next_poll_at: string }>();
+      expect(row?.status).not.toBe("pending");
+      // consume 成功后写哨兵，cron 不再重试
+      expect(row?.next_poll_at).toBe("9999-12-31T23:59:59.000Z");
+
+      // 商店重投同一通知 ⇒ 同一单
+      const again = await call("/api/app/v1/webhooks/google/rtdn", {
+        method: "POST",
+        body: fakeRtdn(1, token, "p.iap.30d"),
+      });
+      expect(again.status).toBe(200);
+      expect(((await again.json()) as { result: { orderCode: string } }).result.orderCode).toBe(
+        orderCode,
+      );
+
+      const count = await env.DB.prepare(
+        `SELECT COUNT(*) AS n FROM orders WHERE iap_key = ?`,
+      )
+        .bind(`google:${token}`)
+        .first<{ n: number }>();
+      expect(Number(count?.n ?? 0)).toBe(1);
+    } finally {
+      stores.restore();
+    }
+  });
+
+  it("购买通知的 account token 找不到客户 ⇒ 200 ignored，不落单", async () => {
+    const stores = installFakeStores({ productId: "p.iap.30d", accountToken: "ghost-account" });
+    const transactionId = "2000000402";
+    const token = "token-ghost-1";
+    try {
+      const apple = await call("/api/app/v1/webhooks/apple/assn", {
+        method: "POST",
+        body: fakeAssn("ONE_TIME_CHARGE", transactionId),
+      });
+      expect(apple.status).toBe(200);
+      expect(((await apple.json()) as { ignored: string }).ignored).toBe("unknown_account");
+
+      const google = await call("/api/app/v1/webhooks/google/rtdn", {
+        method: "POST",
+        body: fakeRtdn(1, token, "p.iap.30d"),
+      });
+      expect(google.status).toBe(200);
+      expect(((await google.json()) as { ignored: string }).ignored).toBe("unknown_account");
+
+      for (const key of [`apple:${transactionId}`, `google:${token}`]) {
+        const row = await env.DB.prepare(`SELECT 1 AS x FROM orders WHERE iap_key = ?`)
+          .bind(key)
+          .first<{ x: number }>();
+        expect(row).toBeNull();
+      }
+    } finally {
+      stores.restore();
+    }
+  });
+
+  it("购买通知的商品号没有套餐 ⇒ 200 ignored，不落单", async () => {
+    const stores = installFakeStores({ productId: "p.unknown", accountToken: customerUuid });
+    const transactionId = "2000000403";
+    const token = "token-no-plan-1";
+    try {
+      const apple = await call("/api/app/v1/webhooks/apple/assn", {
+        method: "POST",
+        body: fakeAssn("ONE_TIME_CHARGE", transactionId),
+      });
+      expect(apple.status).toBe(200);
+      expect(((await apple.json()) as { ignored: string }).ignored).toBe("product_mismatch");
+
+      const google = await call("/api/app/v1/webhooks/google/rtdn", {
+        method: "POST",
+        body: fakeRtdn(1, token, "p.unknown"),
+      });
+      expect(google.status).toBe(200);
+      expect(((await google.json()) as { ignored: string }).ignored).toBe("product_mismatch");
+
+      for (const key of [`apple:${transactionId}`, `google:${token}`]) {
+        const row = await env.DB.prepare(`SELECT 1 AS x FROM orders WHERE iap_key = ?`)
+          .bind(key)
+          .first<{ x: number }>();
+        expect(row).toBeNull();
+      }
+    } finally {
+      stores.restore();
+    }
+  });
+
+  it("Google consume 失败 ⇒ 排重试；cron 重试成功后写哨兵", async () => {
+    const stores = installFakeStores({
+      productId: "p.iap.30d",
+      accountToken: customerUuid,
+      consumeFailures: 1,
+    });
+    const token = "token-consume-retry-1";
+    try {
+      const res = await call("/api/app/v1/orders/iap", {
+        method: "POST",
+        token: TOKEN,
+        body: { platform: "google", product_id: "p.iap.30d", receipt: token },
+      });
+      expect(res.status).toBe(200);
+
+      const before = await env.DB.prepare(
+        `SELECT id, next_poll_at FROM orders WHERE iap_key = ?`,
+      )
+        .bind(`google:${token}`)
+        .first<{ id: number; next_poll_at: string | null }>();
+      expect(before?.next_poll_at).toBeTruthy();
+      expect(before?.next_poll_at).not.toBe("9999-12-31T23:59:59.000Z");
+
+      const { retryGoogleConsumes } = await import("../../src/payments/iap-poll");
+      const report = await retryGoogleConsumes(env, {
+        now: new Date(Date.now() + 31 * 60_000),
+      });
+      expect(report.consumed).toBeGreaterThanOrEqual(1);
+
+      const after = await env.DB.prepare(
+        `SELECT next_poll_at FROM orders WHERE id = ?`,
+      )
+        .bind(before?.id ?? 0)
+        .first<{ next_poll_at: string }>();
+      expect(after?.next_poll_at).toBe("9999-12-31T23:59:59.000Z");
+    } finally {
+      stores.restore();
+    }
+  });
+
+  it("购买通知回源失败 ⇒ 仍回 200（否则商店会无限重投）", async () => {
+    const realFetch = globalThis.fetch;
+    (globalThis as unknown as Record<string, unknown>).fetch = (async () => {
+      throw new Error("store api down");
+    }) as typeof fetch;
+    try {
+      const apple = await call("/api/app/v1/webhooks/apple/assn", {
+        method: "POST",
+        body: fakeAssn("ONE_TIME_CHARGE", "2000000404"),
+      });
+      expect(apple.status).toBe(200);
+      expect(((await apple.json()) as { ignored: string }).ignored).toBe("error");
+
+      // Google 的授权失败会被 verify 收敛成 invalid_receipt，但同样是 200
+      const google = await call("/api/app/v1/webhooks/google/rtdn", {
+        method: "POST",
+        body: fakeRtdn(1, "token-network-fail-1", "p.iap.30d"),
+      });
+      expect(google.status).toBe(200);
+    } finally {
+      (globalThis as unknown as Record<string, unknown>).fetch = realFetch;
     }
   });
 });

@@ -6,10 +6,11 @@
  *
  * 最后一步必须是"落库之后"：`consume` 早了凭据就没了，退起款来无法对账。
  */
-import { consumeGooglePurchase, verifyApplePurchase, verifyGooglePurchase } from "./iap";
+import { verifyApplePurchase, verifyGooglePurchase } from "./iap";
+import { finishGoogleConsume } from "./iap-poll";
 import { decryptSecret } from "./secret";
 import { loadStoreChannel } from "./store-channels";
-import { settlePaidOrder } from "./notify";
+import { PAYABLE_COLUMNS, settlePaidOrder } from "./notify";
 import { rowToPlan } from "../plans/model";
 
 import type { Plan } from "../plans/model";
@@ -111,7 +112,7 @@ export async function placeIapOrder(env: Env, input: Input): Promise<IapResult> 
     // 具体判定在拿到 purchase.environment 之后，这里只保证配置正确
   }
 
-  // ── 1. 回源 ──
+  // ── 回源：凭据只提供查单键，权威数据来自商店 ──
   const verified =
     platform === "apple"
       ? await verifyApplePurchase(channel, input.receipt, { fetch: input.fetch, now })
@@ -122,9 +123,45 @@ export async function placeIapOrder(env: Env, input: Input): Promise<IapResult> 
   if (!verified.ok) {
     return { ok: false, status: 422, code: verified.code, message: verified.message };
   }
-  const purchase: VerifiedPurchase = verified.purchase;
 
-  // ── 2. 校验 ──
+  return settleVerifiedIapPurchase(env, {
+    platform,
+    channel,
+    purchase: verified.purchase,
+    customerId: input.customerId,
+    customerUuid: input.customerUuid,
+    fetch: input.fetch,
+    now,
+  });
+}
+
+/** 一次**已回源验证**的购买落单/结算所需的全部输入 */
+export interface IapSettleInput {
+  platform: "apple" | "google";
+  channel: StoreChannelConfig;
+  purchase: VerifiedPurchase;
+  customerId: number;
+  customerUuid: string;
+  fetch?: typeof fetch;
+  now?: Date;
+}
+
+/**
+ * 把一次**已回源验证**的购买落成订单并结算。
+ *
+ * `POST /orders/iap` 与商店购买通知（ASSN / RTDN）共用这一段，保证三条路径只有一套判据：
+ *   校验 → 商品号反查套餐 → 账号绑定 → `iap_key` 幂等 → `settlePaidOrder()` → Google consume
+ *
+ * 通知路径的客户由 `accountToken` 反查，客户端路径的客户来自会话；两边都必须满足
+ * `accountToken === customer.uuid`，所以同一笔交易不可能落到两个账号。
+ */
+export async function settleVerifiedIapPurchase(
+  env: Env,
+  input: IapSettleInput,
+): Promise<IapResult> {
+  const now = input.now ?? new Date();
+  const { platform, channel, purchase } = input;
+
   if (purchase.revoked) {
     return { ok: false, status: 422, code: "invalid_receipt", message: "这笔交易已退款/撤销" };
   }
@@ -141,18 +178,14 @@ export async function placeIapOrder(env: Env, input: Input): Promise<IapResult> 
     return { ok: false, status: 422, code: "product_mismatch", message: "这个商品号没有对应的套餐" };
   }
 
-  // 人是对的：凭据里的账号绑定值必须等于当前登录用户的 uuid（契约 §2.4.3 ③）
+  // 人是对的：凭据里的账号绑定值必须等于订单归属客户的 uuid（契约 §2.4.3 ③）
   if (!purchase.accountToken || purchase.accountToken !== input.customerUuid.toLowerCase()) {
     return { ok: false, status: 403, code: "account_mismatch", message: "这笔购买属于另一个账号" };
   }
 
-  // ── 3. 落单（幂等键 = platform:事务号）──
+  // ── 落单（幂等键 = platform:事务号）──
   const iapKey = `${platform}:${purchase.transactionId}`;
-  const existing = await env.DB.prepare(
-    `SELECT id, code, customer_id, status FROM orders WHERE iap_key = ?`,
-  )
-    .bind(iapKey)
-    .first<{ id: number; code: string; customer_id: number; status: string }>();
+  const existing = await findOrderByIapKey(env, iapKey);
 
   if (existing) {
     if (existing.customer_id !== input.customerId) {
@@ -163,67 +196,141 @@ export async function placeIapOrder(env: Env, input: Input): Promise<IapResult> 
         message: "这笔购买已经绑到另一个账号，请登录原账号",
       };
     }
+    // 同一笔交易的通知/客户端补交：pending 单在商店确认已付款后可以就地结算
+    if (existing.status === "pending" && !purchase.pending) {
+      await settleExistingOrder(env, existing.id, input, now);
+    }
     return await resultFor(env, existing.id);
   }
 
-  const iso = now.toISOString();
-  const amountMinor = purchase.amountMinor ?? plan.price_minor;
-  const currency = purchase.currency ?? plan.currency;
-  const code = orderCode(now);
-  const inserted = await env.DB.prepare(
-    `INSERT INTO orders (code, customer_id, plan_id, kind, plan_snapshot, amount_minor,
-       discount_minor, promotion_id, code_id, entry, source, payment_method, gateway_id,
-       provider_order_no, provider_trade_no, raw_create, iap_key, expires_at, status,
-       created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, 0, NULL, NULL, 'app', 'iap', ?, NULL, ?, ?, ?, ?, NULL,
-       'pending', ?, ?)`,
-  )
-    .bind(
-      code,
-      input.customerId,
-      plan.id,
-      plan.kind,
-      JSON.stringify(plan),
-      amountMinor,
-      platform,
-      purchase.transactionId,
-      purchase.transactionId,
-      purchase.raw.slice(0, 20000),
-      iapKey,
-      iso,
-      iso,
-    )
-    .run();
-
-  const orderId = Number(inserted.meta.last_row_id ?? 0);
+  const inserted = await insertIapOrder(env, {
+    platform,
+    plan,
+    purchase,
+    customerId: input.customerId,
+    iapKey,
+    now,
+  });
+  if (!inserted.ok) {
+    // 并发：另一个通知/客户端请求先插入了同一个 `iap_key`。唯一索引保证只有一行；
+    // 这里回读并走同一段幂等分支，而不是把 500 丢给商店去重投。
+    const raced = await findOrderByIapKey(env, iapKey);
+    if (!raced) {
+      return { ok: false, status: 500, code: "service_unavailable", message: inserted.message };
+    }
+    if (raced.customer_id !== input.customerId) {
+      return {
+        ok: false,
+        status: 409,
+        code: "receipt_already_used",
+        message: "这笔购买已经绑到另一个账号，请登录原账号",
+      };
+    }
+    if (raced.status === "pending" && !purchase.pending) {
+      await settleExistingOrder(env, raced.id, input, now);
+    }
+    return await resultFor(env, raced.id);
+  }
 
   // Google 的"待处理"（家长审批 / 延迟入账）：落成 pending，等客户端重试
-  if (platform === "google" && purchase.raw.includes('"purchaseState":2')) {
-    return { ok: true, orderCode: code, status: "pending", customerId: input.customerId };
+  if (purchase.pending) {
+    return {
+      ok: true,
+      orderCode: inserted.code,
+      status: "pending",
+      customerId: input.customerId,
+    };
   }
 
-  // ── 4. 结算：与网页轨道**同一个**函数（不允许为内购另写一套发货）──
-  const order = await env.DB.prepare(
-    `SELECT id, code, customer_id, plan_id, plan_snapshot, amount_minor, discount_minor,
-       promotion_id, code_id, currency, payment_method, gateway_id, status, source,
-       provider_order_no, created_at, updated_at, expires_at
-     FROM orders WHERE id = ?`,
+  await settleExistingOrder(env, inserted.orderId, input, now);
+  return await resultFor(env, inserted.orderId);
+}
+
+async function findOrderByIapKey(
+  env: Env,
+  iapKey: string,
+): Promise<{ id: number; code: string; customer_id: number; status: string } | null> {
+  return env.DB.prepare(
+    `SELECT id, code, customer_id, status FROM orders WHERE iap_key = ?`,
   )
+    .bind(iapKey)
+    .first<{ id: number; code: string; customer_id: number; status: string }>();
+}
+
+async function insertIapOrder(
+  env: Env,
+  opts: {
+    platform: "apple" | "google";
+    plan: Plan;
+    purchase: VerifiedPurchase;
+    customerId: number;
+    iapKey: string;
+    now: Date;
+  },
+): Promise<{ ok: true; orderId: number; code: string } | { ok: false; message: string }> {
+  const iso = opts.now.toISOString();
+  const amountMinor = opts.purchase.amountMinor ?? opts.plan.price_minor;
+  const currency = opts.purchase.currency ?? opts.plan.currency;
+  const code = orderCode(opts.now);
+  try {
+    const inserted = await env.DB.prepare(
+      `INSERT INTO orders (code, customer_id, plan_id, kind, plan_snapshot, amount_minor,
+         discount_minor, promotion_id, code_id, entry, source, payment_method, gateway_id,
+         provider_order_no, provider_trade_no, currency, raw_create, iap_key, expires_at, status,
+         created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 0, NULL, NULL, 'app', 'iap', ?, NULL, ?, ?, ?, ?, ?, NULL,
+         'pending', ?, ?)`,
+    )
+      .bind(
+        code,
+        opts.customerId,
+        opts.plan.id,
+        opts.plan.kind,
+        JSON.stringify(opts.plan),
+        amountMinor,
+        opts.platform,
+        opts.purchase.transactionId,
+        opts.purchase.transactionId,
+        currency,
+        opts.purchase.raw.slice(0, 20000),
+        opts.iapKey,
+        iso,
+        iso,
+      )
+      .run();
+    const orderId = Number(inserted.meta.last_row_id ?? 0);
+    if (!orderId) return { ok: false, message: "订单落库后读不到 id" };
+    return { ok: true, orderId, code };
+  } catch (e) {
+    return { ok: false, message: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+/** 结算 + Google 收尾；`settlePaidOrder` 自己幂等（状态不满足时 0 行影响） */
+async function settleExistingOrder(
+  env: Env,
+  orderId: number,
+  input: IapSettleInput,
+  now: Date,
+): Promise<void> {
+  const order = await env.DB.prepare(`SELECT ${PAYABLE_COLUMNS} FROM orders WHERE id = ?`)
     .bind(orderId)
     .first<PayableOrder>();
-  if (order) {
-    await settlePaidOrder(env, order, purchase.transactionId, purchase.raw);
-  }
+  if (!order) return;
 
-  // ── 5. 收尾：Google 必须由 CRM consume（漏了 3 天自动退款）──
-  if (platform === "google") {
-    await consumeGooglePurchase(channel, purchase.productId, input.receipt, {
-      fetch: input.fetch,
-      now,
-    });
-  }
+  await settlePaidOrder(env, order, input.purchase.transactionId, input.purchase.raw, now);
 
-  return await resultFor(env, orderId);
+  // 只有"这次才从 pending 转成 paid"的单需要 consume；已经 paid/active 的不重复调商店
+  if (input.platform === "google" && order.status === "pending") {
+    await finishGoogleConsume(
+      env,
+      orderId,
+      input.channel,
+      input.purchase.productId,
+      input.purchase.transactionId,
+      { fetch: input.fetch, now, consumed: input.purchase.consumed },
+    );
+  }
 }
 
 /** 把订单状态收敛成契约里的两个值（订阅快照由调用方拼，避免把视图函数搬来搬去） */
