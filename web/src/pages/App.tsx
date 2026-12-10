@@ -111,11 +111,11 @@ export default function AppPage() {
     <Space direction="vertical" size="large" style={{ width: "100%" }}>
       <Card title="应用">
         <Typography.Paragraph style={{ marginBottom: 8 }}>
-          每个 App 对应 GitHub 上的一个项目。选一个打开设计器：文案、配色、页面都在那里改，
-          改完点「发布」，安装包也会出现在设计器里。
+          每个 App 对应 GitHub 上的一个项目；一个 GitHub 账号/组织只放一个 App。
+          选一个打开设计器：文案、配色、页面都在那里改，改完点「发布」，安装包也会出现在设计器里。
         </Typography.Paragraph>
         <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
-          第一次使用需要授权一次（约 10 秒）；之后从这一页打开就行。
+          第一次使用只需用 GitHub 授权一次；已经安装过 App 的账号会直接复用，不会要求删除应用重装。
         </Typography.Paragraph>
       </Card>
 
@@ -133,7 +133,7 @@ export default function AppPage() {
                   <span>
                     还没有 App。
                     <br />
-                    点下面的「新建 App」开始，设计器会引导你完成一次授权。
+                    点下面的「新建 App」开始，设计器会检查你已安装的账号；没有可用账号时会引导安装。
                   </span>
                 }
               />
