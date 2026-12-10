@@ -40,7 +40,7 @@ import { queryStripeCharge } from "./drivers/stripe";
 import { GATEWAY_COLUMNS, mappingOf, parseChannelCodes, routeDriverOf } from "./gateways";
 import { buildQueryRequest, hasQuery, parseQueryResponse, type GatewayMapping } from "./mapping";
 import { PAYABLE_COLUMNS, markGatewayResult, settlePaidOrder } from "./notify";
-import { queryIapOnce } from "./iap-poll";
+import { POLL_STOPPED, queryIapOnce } from "./iap-poll";
 
 import type { Env } from "../env";
 import type { GatewayRow } from "./gateways";
@@ -52,13 +52,7 @@ export const POLL_MIN_AGE_SECONDS = 20;
 /** 单批上限：一次 cron 别把整库扫完（免费版 subrequest 有数） */
 export const POLL_BATCH = 50;
 
-/**
- * 「不用再查」的哨兵值。
- *
- * 不能拿 NULL 表示"停止"：NULL 在取数条件里是"**还没查过**，现在就该查"，
- * 一旦用 NULL 表示停止，那一单每轮都会被重新捞起来（永远问网关）。
- */
-const POLL_STOPPED = "9999-12-31T23:59:59.000Z";
+// 「不用再查」的哨兵值（`POLL_STOPPED`）定义在 `iap-poll.ts`：查单与 Google consume 重试共用。
 
 /** 支付窗口（分钟）：与 `ORDER_TTL_MINUTES` 同源，超出这个年龄就不再主动查 */
 export const POLL_WINDOW_MINUTES = 60;

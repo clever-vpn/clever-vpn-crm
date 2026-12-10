@@ -47,6 +47,10 @@ export interface VerifiedPurchase {
   accountToken: string | null;
   environment: "production" | "sandbox";
   revoked: boolean;
+  /** Google `purchaseState=2`（家长审批 / 延迟入账）；Apple 恒 false */
+  pending: boolean;
+  /** Google `consumptionState=1`（已 consume）；Apple 恒 false */
+  consumed: boolean;
   /** 实收（最小单位整数）；商店没给时为 null，用套餐价兜底 */
   amountMinor: number | null;
   currency: string | null;
@@ -201,6 +205,8 @@ export async function verifyApplePurchase(
       accountToken: info.appAccountToken ? String(info.appAccountToken).toLowerCase() : null,
       environment: envValue === "sandbox" ? "sandbox" : "production",
       revoked: Boolean(info.revocationDate),
+      pending: false,
+      consumed: false,
       amountMinor,
       currency,
       raw: JSON.stringify(body),
@@ -295,6 +301,7 @@ export async function verifyGooglePurchase(
   }
   // purchaseState：0 已购买、1 已取消、2 待处理
   const state = Number(info.purchaseState ?? 0);
+  const consumptionState = Number(info.consumptionState ?? 0);
   const account = info.obfuscatedExternalAccountId ?? info.obfuscatedAccountId ?? null;
 
   return {
@@ -306,6 +313,8 @@ export async function verifyGooglePurchase(
       accountToken: account ? String(account).toLowerCase() : null,
       environment: channel.environment === "sandbox" ? "sandbox" : "production",
       revoked: state === 1,
+      pending: state === 2,
+      consumed: consumptionState === 1,
       // Google 的一次性商品查单不返回价格：用套餐价兜底（CRM 单币种）
       amountMinor: null,
       currency: null,

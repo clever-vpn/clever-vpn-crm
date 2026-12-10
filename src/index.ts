@@ -42,6 +42,7 @@ import { runSettlement } from "./subscriptions/store";
 import { handleUnsubscribe } from "./notices/unsubscribe";
 import { sendPendingNotices } from "./notices/store";
 import { pollPendingOrders } from "./payments/poll";
+import { retryGoogleConsumes } from "./payments/iap-poll";
 import { getNumberSetting, setSetting } from "./settings";
 import { TenantResolveError, ensureConfig, modeOf, platformSlug, scopeToTenant } from "./tenant/scope";
 import type { Scoped } from "./tenant/scope";
@@ -616,6 +617,20 @@ export default {
           if (report.errors.length) console.warn(`[poll] ${report.errors.join(" | ")}`);
         })
         .catch((e: unknown) => console.error("[poll] 查单失败", e)),
+    );
+
+    // ── 门 A：Google consume 重试（已 paid 但 consume 失败的单；漏了 3 天自动退款）──
+    ctx.waitUntil(
+      retryGoogleConsumes(env)
+        .then((report) => {
+          if (report.consumed || report.failed || report.skipped) {
+            console.log(
+              `[iap-consume] scanned=${report.scanned} consumed=${report.consumed} failed=${report.failed} skipped=${report.skipped}`,
+            );
+          }
+          if (report.errors.length) console.warn(`[iap-consume] ${report.errors.join(" | ")}`);
+        })
+        .catch((e: unknown) => console.error("[iap-consume] consume 重试失败", e)),
     );
 
     // 没有"批量发放"这一步：拉取模型下没有任何要提前发出去的行。
