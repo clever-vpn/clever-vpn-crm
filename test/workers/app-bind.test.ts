@@ -17,6 +17,7 @@ import { issueSiteAccess } from "../../src/site/access";
 import { env } from "./apply-migrations";
 
 const BASE = "https://crm.test/api/studio/app-bind";
+const CONTEXT = "https://crm.test/api/studio/app-context";
 const TENANT = "42";
 const SECRET = "app-bind-test-secret-0123456789abcdef";
 
@@ -72,6 +73,51 @@ describe("鉴权", () => {
     const other = await issueAppAccess(envOf(), "43");
     const res = await bind({ repo: "acme/my-vpn" }, other!);
     expect(res.status).toBe(401);
+  });
+});
+
+async function context(
+  token?: string | null,
+  tenant = TENANT,
+): Promise<Response> {
+  const headers: Record<string, string> = {};
+  if (token !== null) {
+    headers.authorization = `Bearer ${token ?? (await issueAppAccess(envOf(), tenant))}`;
+  }
+  return worker.default.fetch(new Request(CONTEXT, { method: "GET", headers }));
+}
+
+describe("app-context（只列当前租户已用账号）", () => {
+  it("没带凭据 / site 凭据 / 别的租户 ⇒ 401", async () => {
+    expect((await context(null)).status).toBe(401);
+    const site = await issueSiteAccess(envOf(), TENANT);
+    expect((await context(site)).status).toBe(401);
+    const other = await issueAppAccess(envOf(), "43");
+    expect((await context(other)).status).toBe(401);
+  });
+
+  it("返回 used（account 小写、repo 原样）；没有绑定就是空", async () => {
+    await env.DB.prepare(`DELETE FROM settings WHERE key LIKE 'app.%'`).run();
+    const empty = await context();
+    expect(empty.status).toBe(200);
+    expect(await empty.json()).toEqual({ used: [] });
+
+    await bind({ repo: "Acme/my-vpn" });
+    await bind({ repo: "acme/other-vpn" });
+    const data = (await (await context()).json()) as { used: { account: string; repo: string }[] };
+    expect(data.used.map((x) => x.repo).sort()).toEqual(["Acme/my-vpn", "acme/other-vpn"]);
+    expect(data.used.find((x) => x.repo === "Acme/my-vpn")?.account).toBe("acme");
+
+    // 这组用例会写 app.repos；后面的写入用例假设从空开始
+    await env.DB.prepare(`DELETE FROM settings WHERE key LIKE 'app.%'`).run();
+  });
+
+  it("POST ⇒ 405（只读）", async () => {
+    const token = (await issueAppAccess(envOf(), TENANT))!;
+    const res = await worker.default.fetch(
+      new Request(CONTEXT, { method: "POST", headers: { authorization: `Bearer ${token}` } }),
+    );
+    expect(res.status).toBe(405);
   });
 });
 

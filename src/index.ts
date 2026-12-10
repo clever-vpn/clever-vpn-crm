@@ -21,7 +21,7 @@ import { handleAppApi } from "./app/router";
 import { handleAdminApi, readAdminSession } from "./admin/router";
 import { handlePayRoutes } from "./payments/routes";
 import { verifySiteAccess } from "./site/access";
-import { handleAppBind } from "./app/binding";
+import { handleAppBind, handleAppContext } from "./app/binding";
 import { siteMeta } from "./site/meta";
 import { buildScope, readSiteSettings, saveSiteSettings } from "./site/settings";
 import { siteSourceOf } from "./site/template-source";
@@ -218,6 +218,9 @@ export default {
        */
       if (url.pathname === "/api/studio/app-bind") {
         return handleAppBind(request, env, scoped.tenantId);
+      }
+      if (url.pathname === "/api/studio/app-context") {
+        return handleAppContext(request, env, scoped.tenantId);
       }
 
       /**

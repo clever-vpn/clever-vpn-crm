@@ -136,6 +136,32 @@ const json = (body: unknown, status = 200): Response =>
  *
  * 鉴权只有一种：`Authorization: Bearer aacc_…`（CRM 入场时签的，14 天）。
  */
+/**
+ * `GET /api/studio/app-context` —— studio 新建 App 时读“当前租户已经用过的账号”。
+ *
+ * 只返回当前租户的绑定列表；可选账号来自 studio 的 GitHub OAuth，CRM 不猜。
+ * 鉴权与 app-bind 同一枚 `aacc_`（只读）。
+ */
+export async function handleAppContext(
+  request: Request,
+  env: Env,
+  tenantId: string,
+  now: Date = new Date(),
+): Promise<Response> {
+  if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405);
+
+  const access = await verifyAppAccess(request, env, tenantId, Math.floor(now.getTime() / 1000));
+  if (!access) return json({ error: "app_access_invalid" }, 401);
+
+  const list = await readAppRepos(env);
+  return json({
+    used: list.map((item) => ({
+      account: String(item.repo.split("/")[0] ?? "").toLowerCase(),
+      repo: item.repo,
+    })),
+  });
+}
+
 export async function handleAppBind(
   request: Request,
   env: Env,
