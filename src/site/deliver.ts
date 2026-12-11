@@ -6,7 +6,7 @@
  *
  * 这个文件几乎全是**校验**，因为它是唯一一个"外部内容进入我们存储"的入口：
  *
- *   · `engine` 不一致 ⇒ 拒。渲染器不同，"预览长这样"就没有意义（§4.2）。
+ *   · `engine` 不一致 ⇒ `409 site_engine_changed`。预览后 CRM 换过引擎，刷新预览再发。
  *   · `contract` 不一致 ⇒ 拒。模板引用的字段在当前契约里没了，不做"尽力渲染"。
  *   · 逐文件 `sha256`/`bytes` 与 `content_b64` 不符 ⇒ 拒。**整包拒**，不留半份。
  *   · 用**当前数据**渲染一遍 `.html`：出现 `missing` 路径（H1）⇒ 拒，并列出路径。
@@ -17,12 +17,15 @@
  */
 
 import { ENGINE_ID } from "./engine.generated";
-import { SITE_CONTRACT } from "./meta";
-import { renderTemplate } from "./render";
+import { SITE_CONTRACT, siteCapabilities } from "./meta";
+import { renderTemplate } from "./render.mjs";
 import { ALLOWED_EXT } from "./bake";
 import { buildScope, readSiteSettings } from "./settings";
 import { SITE_LIMITS } from "./limits";
 import { checkSourcePath, storeSource } from "./source";
+import { CHECK_ID } from "./check.meta.generated";
+import { runChecks } from "./check.run.generated.mjs";
+import { TEXT_EXT } from "./check/files";
 
 import type { SourceFileInput } from "./source";
 import type { Env } from "../env";
@@ -164,7 +167,11 @@ export async function deliverSite(
   }
   const engine = String(manifest.engine ?? "");
   if (engine !== ENGINE_ID) {
-    return fail(422, "site_engine_unsupported", `引擎不一致：模板 ${engine || "(空)"}，本 CRM ${ENGINE_ID}`);
+    return fail(
+      409,
+      "site_engine_changed",
+      `引擎在预览后变过：模板 ${engine || "(空)"}，本 CRM ${ENGINE_ID}；刷新预览再发布`,
+    );
   }
   if (Number(manifest.contract) !== SITE_CONTRACT) {
     return fail(
@@ -256,6 +263,37 @@ export async function deliverSite(
   // ── 4) 渲染：H1（未知路径）+ 预览与真实数据是否同一页（§5.1）──────────
   const settings = await readSiteSettings(env);
   const scope = buildScope(settings, "我的站点");
+  /**
+   * 平台检查：**与 studio `check_draft` 同一份实现**（`check.generated.mjs`）。
+   * 发布是最后一道，所以 hard 项在这里也必须拦；`check_id` 用于排障对账。
+   */
+  const textFiles: Record<string, string> = {};
+  const checkBlobs: { path: string; bytes: number }[] = [];
+  for (const [path, text] of texts) {
+    const ext = path.slice(path.lastIndexOf(".")).toLowerCase();
+    if (TEXT_EXT.has(ext)) textFiles[path] = text;
+    else checkBlobs.push({ path, bytes: actual.get(path)?.bytes ?? 0 });
+  }
+  const checked = runChecks(
+    {
+      files: textFiles,
+      blobs: checkBlobs,
+      caps: siteCapabilities() as never,
+      limits: SITE_LIMITS,
+      scope,
+    },
+    renderTemplate,
+  );
+  const hard = checked.issues.filter((issue) => issue.severity === "hard");
+  if (hard.length > 0) {
+    return fail(
+      422,
+      "site_gate_hard_failed",
+      `模板没有通过平台检查（${CHECK_ID}）`,
+      hard.map((issue) => issue.message),
+    );
+  }
+
   const artifact = await artifactShaOf(
     [...texts.entries()].map(([path, text]) => ({ path, text })),
     scope,

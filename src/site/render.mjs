@@ -16,16 +16,9 @@
  *  - 开标签要在**本条数据**的作用域里算：`href="…{{p.id}}"` 写在被重复的元素自身时，
  *    先算开标签再进循环会取到空串。这里靠"整段 inner 在子作用域里重渲染"天然解决。
  *  - 递归只吃自己那一段，不传偏移区间。
+ *
+ * 这是可被 Worker Loader 直接执行的 JS（无 import、无类型）；类型在 `render.d.mts`。
  */
-
-/** 模板作用域：`{ site: {...}, plans: [...] }`，与 `data.schema.json` 的路径一致 */
-export type Scope = Record<string, unknown>;
-
-export interface RenderResult {
-  html: string;
-  /** 取值失败的路径（去重后）：发布时据此拒绝，避免线上露出 `{{x}}` */
-  missing: string[];
-}
 
 const VOID = new Set([
   "area", "base", "br", "col", "embed", "hr", "img", "input",
@@ -35,37 +28,37 @@ const VOID = new Set([
 const TAG_RE = /<(\/?)([a-zA-Z][\w:-]*)((?:"[^"]*"|'[^']*'|[^>"'])*)>/g;
 const TOKEN_RE = /\{\{\s*([a-zA-Z0-9_]+(?:[.][a-zA-Z0-9_]+)*)\s*\}\}/g;
 
-const at = (scope: Scope, path: string): unknown => {
-  let cur: unknown = scope;
+const at = (scope, path) => {
+  let cur = scope;
   for (const seg of path.split(".")) {
     if (cur === null || typeof cur !== "object") return undefined;
-    cur = (cur as Record<string, unknown>)[seg];
+    cur = cur[seg];
   }
   return cur;
 };
 
 /** `null` / `undefined` / 空串 / 空数组 都算空；`0` 与 `false` **不算空** */
-const isEmpty = (v: unknown): boolean =>
+const isEmpty = (v) =>
   v === undefined ||
   v === null ||
   v === "" ||
   (Array.isArray(v) && v.length === 0);
 
-const escapeHtml = (v: string): string =>
+const escapeHtml = (v) =>
   v
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
 
-const asText = (v: unknown): string => {
+const asText = (v) => {
   if (typeof v === "string") return v;
   if (typeof v === "number" || typeof v === "boolean") return String(v);
   return "";
 };
 
 /** 属性里取到的原始值（未转义）；解析指令用 */
-function attrOf(attrs: string, name: string): string | undefined {
+function attrOf(attrs, name) {
   const m = new RegExp(`\\s${name}\\s*=\\s*"([^"]*)"`, "i").exec(attrs);
   if (m) return m[1];
   const m2 = new RegExp(`\\s${name}\\s*=\\s*'([^']*)'`, "i").exec(attrs);
@@ -73,7 +66,7 @@ function attrOf(attrs: string, name: string): string | undefined {
 }
 
 /** 删掉指定属性（连同它前面的空白），保持其余字节不变 */
-function stripAttrs(attrs: string, names: string[]): string {
+function stripAttrs(attrs, names) {
   let out = attrs;
   for (const n of names) {
     out = out.replace(new RegExp(`\\s${n}\\s*=\\s*("[^"]*"|'[^']*')`, "gi"), "");
@@ -83,7 +76,7 @@ function stripAttrs(attrs: string, names: string[]): string {
 }
 
 /** 从 `start`（该元素的开标签起点）开始，找到它的结束位置（含闭合标签） */
-function elementEnd(html: string, start: number): number | null {
+function elementEnd(html, start) {
   TAG_RE.lastIndex = start;
   const head = TAG_RE.exec(html);
   if (!head || head.index !== start) return null;
@@ -93,7 +86,7 @@ function elementEnd(html: string, start: number): number | null {
 
   let depth = 0;
   TAG_RE.lastIndex = start;
-  let m: RegExpExecArray | null;
+  let m;
   while ((m = TAG_RE.exec(html))) {
     if ((m[2] ?? "").toLowerCase() !== name) continue;
     if (m[1] === "/") {
@@ -106,17 +99,10 @@ function elementEnd(html: string, start: number): number | null {
   return null;
 }
 
-interface Directive {
-  start: number;
-  end: number;
-  name: string;
-  attrs: string;
-}
-
 /** 找下一个带 `data-if` / `data-repeat` 的开标签 */
-function nextDirective(html: string, from: number): Directive | null {
+function nextDirective(html, from) {
   TAG_RE.lastIndex = from;
-  let m: RegExpExecArray | null;
+  let m;
   while ((m = TAG_RE.exec(html))) {
     if (m[1] === "/") continue;
     const attrs = m[3] ?? "";
@@ -131,7 +117,7 @@ function nextDirective(html: string, from: number): Directive | null {
   return null;
 }
 
-const tokenValue = (scope: Scope, path: string, missing: string[]): string => {
+const tokenValue = (scope, path, missing) => {
   const v = at(scope, path);
   if (v === undefined) {
     missing.push(path);
@@ -148,15 +134,13 @@ const tokenValue = (scope: Scope, path: string, missing: string[]): string => {
  */
 const COMMENT_RE = /(<!--[\s\S]*?-->)/;
 
-function subst(text: string, scope: Scope, missing: string[]): string {
+function subst(text, scope, missing) {
   return text
     .split(COMMENT_RE)
     .map((part, i) =>
       i % 2 === 1
         ? part
-        : part.replace(TOKEN_RE, (_all, path: string) =>
-            tokenValue(scope, path, missing),
-          ),
+        : part.replace(TOKEN_RE, (_all, path) => tokenValue(scope, path, missing)),
     )
     .join("");
 }
@@ -166,10 +150,10 @@ function subst(text: string, scope: Scope, missing: string[]): string {
  *
  * 要连**换行**一起吃掉：只删空格会留下一个空行，视觉上板块之间凭空多一道缝。
  */
-const dropIndent = (out: string): string =>
+const dropIndent = (out) =>
   /\n[ \t]*$/.test(out) ? out.replace(/\n[ \t]*$/, "") : out.replace(/[ \t]+$/, "");
 
-function renderInto(html: string, scope: Scope, missing: string[]): string {
+function renderInto(html, scope, missing) {
   let out = "";
   let i = 0;
   for (;;) {
@@ -212,7 +196,7 @@ function renderInto(html: string, scope: Scope, missing: string[]): string {
       const open = `<${d.name}${stripAttrs(d.attrs, ["data-repeat", "data-as"])}>`;
       const rest = inner.slice(d.end - d.start);
       for (const item of list) {
-        const child: Scope =
+        const child =
           item !== null && typeof item === "object"
             ? { ...scope, [as]: item }
             : { ...scope, [as]: { value: item } };
@@ -228,8 +212,8 @@ function renderInto(html: string, scope: Scope, missing: string[]): string {
  *
  * `missing` 非空 ⇒ 调用方应当**拒绝发布**：说明模板用了没有数据的路径。
  */
-export function renderTemplate(src: string, scope: Scope): RenderResult {
-  const missing: string[] = [];
+export function renderTemplate(src, scope) {
+  const missing = [];
   const html = renderInto(src, scope, missing);
   // 兜底：指令之外还残留花括号（畸形写法），也算未定义路径。
   // 注释里的不算——那只是说明文字。

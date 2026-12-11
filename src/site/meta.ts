@@ -7,12 +7,15 @@
  * 一句话：**字段清单只有一份，就住在这里。** 模板（studio 产出的那包静态文件）
  * 只**引用**这些路径，不声明、不扩展；AI 也不能新增字段。
  *
- * 五个字段：
+ * 平台字段：
  *
  * | 字段 | 是什么 | 谁用它 |
  * |---|---|---|
+ * | `api_version` | studio⇄CRM HTTP API 版本 | studio 的兼容检查 |
  * | `contract` | 数据契约版本（字段增删改语义才 +1） | 交付时协商：模板引用的字段在不在 |
- * | `engine` | 渲染引擎 = `render.ts` 的 sha256 前 16 位（`engine.generated.ts`） | 预览与发布必须同一份 |
+ * | `engine` | 渲染引擎 = `render.mjs` 的 sha256 前 16 位 | studio 运行期取 `engine.mjs`，Loader 执行 |
+ * | `guidance_id` | 平台知识（AI 规则）的内容版本 | studio 注入 system 区 |
+ * | `sdk_version` | `window.SiteCrm` 版本 | 预览/线上对账 |
  * | `capabilities` | 字段路径 + kind + 上限 + 标签 + 提示 | studio 的规则注入、两个设置表单 |
  * | `palettes` | 成套配色建议（**不落库**） | 表单"一键填五个色" |
  * | `limits` | 体积上限（**唯一口径 = 整版字节**） | studio 的闸门 / 上传、CRM 的源包与产物校验 |
@@ -25,6 +28,8 @@
  */
 
 import { ENGINE_ID } from "./engine.generated";
+import { GUIDANCE_ID } from "./guidance";
+import { CHECK_ID } from "./check.meta.generated";
 import { SITE_LIMITS } from "./limits";
 import { SDK_VERSION } from "./sdk";
 import {
@@ -44,6 +49,9 @@ import {
  * 所以交付时比对的是">= 本版本"里的**字段存在性**，不是数字相等。
  */
 export const SITE_CONTRACT = 8;
+
+/** studio⇄CRM HTTP API 的版本；与 `contract`（数据字段契约）分开。 */
+export const SITE_API_VERSION = 1;
 
 export type CapabilityKind =
   | "text"
@@ -274,10 +282,16 @@ export function siteCapabilities(): Capability[] {
 }
 
 export interface SiteMeta {
+  /** HTTP API 版本；studio 遵循它 */
+  api_version: number;
   contract: number;
   engine: string;
   /** 平台 SDK 的版本（`/_crm/sdk.js` 里的 `SiteCrm.version`）—— 预览与线上对账用 */
   sdk_version: string;
+  /** 平台知识（`GET /api/site/guidance`）的内容版本 */
+  guidance_id: string;
+  /** 平台检查（`GET /api/site/check.mjs`）的内容版本 */
+  check_id: string;
   capabilities: Capability[];
   /** 成套配色建议：表单用，**不落库** */
   palettes: Palette[];
@@ -293,11 +307,14 @@ export interface SiteMeta {
 /** 端点的响应体。纯函数 —— 没有 env、没有 DB，所以永远不会有"500 因为库挂了" */
 export function siteMeta(): SiteMeta {
   return {
+    api_version: SITE_API_VERSION,
     contract: SITE_CONTRACT,
     engine: ENGINE_ID,
     // 与 `/_crm/sdk.js` 同一个常量：租户排障时"这个站跑的是哪版 SDK"一眼可查；
     // studio 预览用它证明"预览与线上是同一份 SDK"（clients.md §5）。
     sdk_version: SDK_VERSION,
+    guidance_id: GUIDANCE_ID,
+    check_id: CHECK_ID,
     capabilities: siteCapabilities(),
     palettes: [...PALETTES],
     limits: SITE_LIMITS,

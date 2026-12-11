@@ -18,16 +18,18 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import { ENGINE_ID, ENGINE_SHA256 } from "../src/site/engine.generated";
-import { SITE_CONTRACT, siteCapabilities, siteMeta } from "../src/site/meta";
+import { SITE_API_VERSION, SITE_CONTRACT, siteCapabilities, siteMeta } from "../src/site/meta";
+import { GUIDANCE_ID } from "../src/site/guidance";
+import { CHECK_ID } from "../src/site/check.meta.generated";
 import { SDK_VERSION } from "../src/site/sdk";
-import { renderTemplate } from "../src/site/render";
+import { renderTemplate } from "../src/site/render.mjs";
 import { isInternalSetting, SETTING_FIELDS, buildScope } from "../src/site/settings";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 describe('engine 版本号 = render.ts 的 sha256（"同一份引擎"这件事的证据）', () => {
   it('生成的常量与实际源码字节一致', () => {
-    const sha = createHash("sha256").update(readFileSync(join(root, "src/site/render.ts"))).digest("hex");
+    const sha = createHash("sha256").update(readFileSync(join(root, "src/site/render.mjs"))).digest("hex");
     expect(ENGINE_SHA256).toBe(sha);
     expect(ENGINE_ID).toBe(`sha256:${sha.slice(0, 16)}`);
   });
@@ -86,19 +88,25 @@ describe("capabilities：模板能引用什么", () => {
 });
 
 describe("响应体", () => {
-  it("六件东西：契约 + 引擎 + SDK + 能力清单 + 体积上限 + 配色建议", () => {
+  it("平台资源：API 版本 + 契约 + 引擎 + 检查/知识版本 + SDK + 能力清单 + 体积上限 + 配色建议", () => {
     // `sdk_version` 是 contract 6 加的：租户排障要看"这个站跑的是哪版 SDK"，
     // studio 预览也用它证明"预览与线上同一份 SDK"（clients.md §5）。
     // `limits` / `palettes` 是 contract 8 / 15 加的（site-studio.md §4.4）。
     expect(Object.keys(siteMeta()).sort()).toEqual([
+      "api_version",
       "capabilities",
+      "check_id",
       "contract",
       "engine",
+      "guidance_id",
       "limits",
       "palettes",
       "sdk_version",
     ]);
+    expect(siteMeta().api_version).toBe(SITE_API_VERSION);
     expect(siteMeta().contract).toBe(SITE_CONTRACT);
+    expect(siteMeta().guidance_id).toBe(GUIDANCE_ID);
+    expect(siteMeta().check_id).toBe(CHECK_ID);
     expect(siteMeta().sdk_version).toBe(SDK_VERSION);
   });
 });

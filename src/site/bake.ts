@@ -23,7 +23,7 @@
 import { SITE_LIMITS } from "./limits";
 import { contentTypeOfPath, isTextPath, readSource, seedFiles, seedSha } from "./source";
 import { RETURN_HTML, SDK_JS } from "./sdk";
-import { renderTemplate } from "./render";
+import { renderTemplate } from "./render.mjs";
 import { isInternalSetting } from "./settings";
 import { buildScope, readSiteSettings, setValues } from "./settings";
 

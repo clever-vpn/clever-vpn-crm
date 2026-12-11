@@ -12,7 +12,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { siteCapabilities } from "../src/site/meta";
-import { renderTemplate } from "../src/site/render";
+import { renderTemplate } from "../src/site/render.mjs";
 import { buildScope } from "../src/site/settings";
 
 /** vitest 的 cwd 就是仓库根，直接拼路径，别跟 `URL` 的类型打架 */

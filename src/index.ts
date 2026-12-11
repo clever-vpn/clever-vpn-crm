@@ -23,10 +23,14 @@ import { handlePayRoutes } from "./payments/routes";
 import { verifySiteAccess } from "./site/access";
 import { handleAppBind, handleAppContext } from "./app/binding";
 import { siteMeta } from "./site/meta";
+import { ENGINE_ID, ENGINE_SOURCE } from "./site/engine.generated";
+import { CHECK_ID, CHECK_SOURCE } from "./site/check.meta.generated";
+import { GUIDANCE_ID, GUIDANCE_MD } from "./site/guidance";
+import { SDK_JS, SDK_VERSION } from "./site/sdk";
 import { buildScope, readSiteSettings, saveSiteSettings } from "./site/settings";
 import { siteSourceOf } from "./site/template-source";
 import { deliverSite, type DeliveryInput } from "./site/deliver";
-import { sampleDataOf } from "./site/sample";
+import { sampleDataOf, sampleRawOf } from "./site/sample";
 import { ALLOWED_EXT } from "./site/bake";
 import { latestRelease, publishSite, reprintSite } from "./site/publish";
 import { SITE_LIMITS } from "./site/limits";
@@ -196,6 +200,83 @@ export default {
       return json(siteMeta());
     }
 
+    /**
+     * 平台资源：与租户无关，公开、纯函数、不读库。
+     *
+     * studio 运行期取：`engine.mjs` 用 Worker Loader 执行，`sdk.js` 注进预览，
+     * `guidance` 进 AI 提示词，`sample-data` 给 L1 假接口。放在鉴权块之前，
+     * 是因为 agent 的 DO 没有 `sacc_`，而它也要跑检查/取知识。
+     */
+    if (url.pathname === "/api/site/engine.mjs") {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return json({ error: "method_not_allowed" }, 405);
+      }
+      const etag = `"${ENGINE_ID}"`;
+      if (request.headers.get("if-none-match") === etag) return new Response(null, { status: 304 });
+      return new Response(ENGINE_SOURCE, {
+        headers: {
+          "content-type": "text/javascript; charset=utf-8",
+          etag,
+          "x-engine-id": ENGINE_ID,
+          "cache-control": "public, max-age=60",
+        },
+      });
+    }
+
+    if (url.pathname === "/api/site/sdk.js") {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return json({ error: "method_not_allowed" }, 405);
+      }
+      const etag = `"sdk-${SDK_VERSION}"`;
+      if (request.headers.get("if-none-match") === etag) return new Response(null, { status: 304 });
+      return new Response(SDK_JS, {
+        headers: {
+          "content-type": "text/javascript; charset=utf-8",
+          etag,
+          "cache-control": "public, max-age=60",
+        },
+      });
+    }
+
+    if (url.pathname === "/api/site/check.mjs") {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return json({ error: "method_not_allowed" }, 405);
+      }
+      const etag = `"${CHECK_ID}"`;
+      if (request.headers.get("if-none-match") === etag) return new Response(null, { status: 304 });
+      return new Response(CHECK_SOURCE, {
+        headers: {
+          "content-type": "text/javascript; charset=utf-8",
+          etag,
+          "x-check-id": CHECK_ID,
+          "cache-control": "public, max-age=60",
+        },
+      });
+    }
+
+    if (url.pathname === "/api/site/guidance") {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return json({ error: "method_not_allowed" }, 405);
+      }
+      const etag = `"${GUIDANCE_ID}"`;
+      if (request.headers.get("if-none-match") === etag) return new Response(null, { status: 304 });
+      return new Response(GUIDANCE_MD, {
+        headers: {
+          "content-type": "text/markdown; charset=utf-8",
+          etag,
+          "x-guidance-id": GUIDANCE_ID,
+          "cache-control": "public, max-age=60",
+        },
+      });
+    }
+
+    if (url.pathname === "/api/site/sample-data") {
+      if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405);
+      // 契约生成的假样本：不读租户 settings/plans/orders；同一 CRM 下字节相同。
+      const sample = sampleDataOf();
+      return json({ ...sample, raw: sampleRawOf(sample) });
+    }
+
     if (url.pathname.startsWith("/api/")) {
       await ensureSchema(env.DB);
       // studio 身份：管理员 Cookie 鉴权 → 一次性票据 → `#t=` 跳转
@@ -317,18 +398,6 @@ export default {
         const tpl = await siteSourceOf(env, scoped.tenantId);
         if (!tpl) return json({ error: "site_source_missing", message: "源包读取失败" }, 404);
         return json(tpl);
-      }
-
-      /**
-       * 运行期数据的**预览样例**（契约 §4.4）：形状与 `sdk.ts` 的 `planView()` 一致，
-       * 恒带 `sample: true`。模板开发时靠它看到"有数据时长什么样"，而不是把假价格
-       * 写进 HTML（写进去就没人拦得住了）。
-       */
-      if (url.pathname === "/api/site/sample-data") {
-        if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405);
-        const access = await verifySiteAccess(request, env, scoped.tenantId);
-        if (!access) return json({ error: "site_access_invalid" }, 401);
-        return json(sampleDataOf());
       }
 
       /**

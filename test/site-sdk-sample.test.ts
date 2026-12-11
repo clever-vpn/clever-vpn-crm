@@ -12,7 +12,7 @@
 import { describe, expect, it } from "vitest";
 
 import { SDK_JS, SDK_VERSION } from "../src/site/sdk";
-import { SAMPLE_PLANS_RAW, sampleDataOf } from "../src/site/sample";
+import { SAMPLE_PLANS_RAW, sampleDataOf, sampleRawOf } from "../src/site/sample";
 
 type Json = Record<string, unknown>;
 
@@ -115,5 +115,16 @@ describe("真 SDK × 样例数据", () => {
 
     const orders = await signed.sdk.orders();
     expect(orders).toEqual(signed.sample.orders);
+  });
+});
+
+describe("sampleRawOf：L1 假接口要的原始形状", () => {
+  it("覆盖 /plans /me /subscription /orders，且只是假样本", () => {
+    const sample = sampleDataOf(new Date("2026-01-01T00:00:00Z"));
+    const raw = sampleRawOf(sample);
+    expect(raw.plans).toBe(SAMPLE_PLANS_RAW);
+    expect(raw.me).toEqual({ user: sample.me.user, referral: sample.me.referral });
+    expect(raw.subscription?.code).toBe("SAMPLE-CODE-0000");
+    expect(raw.orders.items).toEqual(sample.orders);
   });
 });
