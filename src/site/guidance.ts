@@ -1,5 +1,5 @@
 /**
- * 平台知识（给 AI 的浓缩规范）：渲染指令 / 模板硬规则 / `window.SiteCrm`。
+ * 平台知识（给 AI 的浓缩规范）：渲染指令 / 模板硬规则 / 图片 / 集成 / `window.SiteCrm`。
  *
  * 这是 **CRM 的资源**，不是 studio 的硬编码：引擎或 SDK 变了，改这里；
  * studio 运行期从 `GET /api/site/guidance` 取，注入 system 区。
@@ -47,6 +47,25 @@ export const GUIDANCE_MD = `# 平台规则（来自 CRM）
 - \`payStatus(orderCode)\` / \`redeem(code)\` / \`on("auth",cb)\` / \`escape(s)\` / \`error(code,message)\`。
 - 失败抛 \`{code,message}\`，\`message\` 是给终端用户看的整句中文；页面只负责显示。
 - 每个价格卡要有一个可点的 CTA（\`data-plan-cta="1"\`），这是闸门判据之一。
+
+## 图片（只有租户上传的文件）
+
+- 唯一来源：租户自己上传的文件。**不要生成图片**、不要引用外链 \`<img src="https://…">\`、
+  不要把图片写成 \`data:\` 内联（> 2 KB 会被拦）。
+- 路径一律 \`assets/\` 下的**相对路径**：根页面写 \`assets/x.png\`，子目录里的页面写 \`../assets/x.png\`
+  —— 设计器预览把站点挂在子路径下，以 \`/\` 开头的地址会指到设计器自己身上。
+- \`assets/favicon.png\` 与 \`assets/logo.png\` 是**必备图**：每页 \`<head>\` 都要引 favicon；
+  只能用同一路径替换，**不要改名、不要删除**。
+- 需要换图/加图：告诉用户用设计器画布/图片视图里的「换图」，不要编路径、不要拿占位图充数。
+
+## 第三方统计 / 客服（唯一的内联例外）
+
+- 只能是 \`<script src="https://…"></script>\`，**不许内联**、不许把代码贴进 HTML；
+  **每一个 \`.html\` 都要加**，插在 \`</head>\` 之前（只加首页 = 只有首页有统计）。
+- 带标记：\`data-studio-integration="ga4"\` / \`"crisp"\`；**缺 ID 就问，不要编**
+  （GA4 是 \`G-XXXXXXX\`，Crisp 是 website id）。
+- 加完告诉用户用浏览器 network 验证；「站点设置 → 集成」里只有一个 Zaraz 开关
+  （要求域名在 Cloudflare 上）。
 
 ## 发布前的检查（硬项）
 
