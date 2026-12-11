@@ -26,6 +26,7 @@ describe("GET /api/site/meta", () => {
     expect(res.status).toBe(200);
     const body = (await res.json()) as {
       api_version: number;
+      check_id: string;
       contract: number;
       engine: string;
       guidance_id: string;
@@ -37,6 +38,7 @@ describe("GET /api/site/meta", () => {
     expect(Object.keys(body).sort()).toEqual([
       "api_version",
       "capabilities",
+      "check_id",
       "contract",
       "engine",
       "guidance_id",
@@ -46,6 +48,7 @@ describe("GET /api/site/meta", () => {
     ]);
     expect(body.api_version).toBe(1);
     expect(body.guidance_id).toMatch(/^guidance:[0-9a-f]{8}$/);
+    expect(body.check_id).toMatch(/^sha256:[0-9a-f]{16}$/);
     // 体积上限与配色建议是 Contract 15 加的：studio 的闸门读同一份
     expect(body.limits).toEqual({ fileBytes: 2 << 20, totalBytes: 32 << 20, files: 200 });
     expect(body.palettes.length).toBeGreaterThan(0);
@@ -75,6 +78,14 @@ describe("公开平台资源", () => {
     const res = await call("/api/site/sdk.js");
     expect(res.status).toBe(200);
     await expect(res.text()).resolves.toContain("window.SiteCrm = SiteCrm");
+  });
+
+  it("check.mjs 公开、带 check id，内容是 runChecks", async () => {
+    const meta = (await (await call("/api/site/meta")).json()) as { check_id: string };
+    const res = await call("/api/site/check.mjs");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("x-check-id")).toBe(meta.check_id);
+    await expect(res.text()).resolves.toContain("runChecks");
   });
 
   it("guidance 公开、带 guidance id", async () => {

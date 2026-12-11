@@ -20,6 +20,7 @@ import { describe, expect, it } from "vitest";
 import { ENGINE_ID, ENGINE_SHA256 } from "../src/site/engine.generated";
 import { SITE_API_VERSION, SITE_CONTRACT, siteCapabilities, siteMeta } from "../src/site/meta";
 import { GUIDANCE_ID } from "../src/site/guidance";
+import { CHECK_ID } from "../src/site/check.meta.generated";
 import { SDK_VERSION } from "../src/site/sdk";
 import { renderTemplate } from "../src/site/render.mjs";
 import { isInternalSetting, SETTING_FIELDS, buildScope } from "../src/site/settings";
@@ -94,6 +95,7 @@ describe("响应体", () => {
     expect(Object.keys(siteMeta()).sort()).toEqual([
       "api_version",
       "capabilities",
+      "check_id",
       "contract",
       "engine",
       "guidance_id",
@@ -104,6 +106,7 @@ describe("响应体", () => {
     expect(siteMeta().api_version).toBe(SITE_API_VERSION);
     expect(siteMeta().contract).toBe(SITE_CONTRACT);
     expect(siteMeta().guidance_id).toBe(GUIDANCE_ID);
+    expect(siteMeta().check_id).toBe(CHECK_ID);
     expect(siteMeta().sdk_version).toBe(SDK_VERSION);
   });
 });

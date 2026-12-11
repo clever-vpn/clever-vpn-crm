@@ -24,6 +24,7 @@ import { verifySiteAccess } from "./site/access";
 import { handleAppBind, handleAppContext } from "./app/binding";
 import { siteMeta } from "./site/meta";
 import { ENGINE_ID, ENGINE_SOURCE } from "./site/engine.generated";
+import { CHECK_ID, CHECK_SOURCE } from "./site/check.meta.generated";
 import { GUIDANCE_ID, GUIDANCE_MD } from "./site/guidance";
 import { SDK_JS, SDK_VERSION } from "./site/sdk";
 import { buildScope, readSiteSettings, saveSiteSettings } from "./site/settings";
@@ -232,6 +233,22 @@ export default {
         headers: {
           "content-type": "text/javascript; charset=utf-8",
           etag,
+          "cache-control": "public, max-age=60",
+        },
+      });
+    }
+
+    if (url.pathname === "/api/site/check.mjs") {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return json({ error: "method_not_allowed" }, 405);
+      }
+      const etag = `"${CHECK_ID}"`;
+      if (request.headers.get("if-none-match") === etag) return new Response(null, { status: 304 });
+      return new Response(CHECK_SOURCE, {
+        headers: {
+          "content-type": "text/javascript; charset=utf-8",
+          etag,
+          "x-check-id": CHECK_ID,
           "cache-control": "public, max-age=60",
         },
       });

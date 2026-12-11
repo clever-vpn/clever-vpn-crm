@@ -29,6 +29,7 @@
 
 import { ENGINE_ID } from "./engine.generated";
 import { GUIDANCE_ID } from "./guidance";
+import { CHECK_ID } from "./check.meta.generated";
 import { SITE_LIMITS } from "./limits";
 import { SDK_VERSION } from "./sdk";
 import {
@@ -289,6 +290,8 @@ export interface SiteMeta {
   sdk_version: string;
   /** 平台知识（`GET /api/site/guidance`）的内容版本 */
   guidance_id: string;
+  /** 平台检查（`GET /api/site/check.mjs`）的内容版本 */
+  check_id: string;
   capabilities: Capability[];
   /** 成套配色建议：表单用，**不落库** */
   palettes: Palette[];
@@ -311,6 +314,7 @@ export function siteMeta(): SiteMeta {
     // studio 预览用它证明"预览与线上是同一份 SDK"（clients.md §5）。
     sdk_version: SDK_VERSION,
     guidance_id: GUIDANCE_ID,
+    check_id: CHECK_ID,
     capabilities: siteCapabilities(),
     palettes: [...PALETTES],
     limits: SITE_LIMITS,
