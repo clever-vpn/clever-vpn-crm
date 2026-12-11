@@ -146,15 +146,13 @@ export async function requestStudioEntry(
     const code = String(body?.error ?? "studio_unreachable");
     return {
       ok: false,
-      // studio 的状态码是给运维看的；对浏览器只分成"凭据不行 / 未开通 / 暂时不可用"三类
+      // studio 的状态码是给运维看的；对浏览器只分成"凭据不行 / 暂时不可用"两类（2026-12-11 起没有产品开关）
       status: response.status === 403 ? 403 : response.status === 401 ? 409 : 502,
       code,
       message:
-        code === "studio_tenant_denied"
-          ? "本租户未开通该设计器"
-          : code === "studio_tenant_token_invalid"
-            ? "cf-api 不认这把租户 API token（可能已被删除），请先在 cf-api 重新签发"
-            : "studio 暂时不可用，请稍后重试",
+        code === "studio_tenant_token_invalid"
+          ? "cf-api 不认这把租户 API token（可能已被删除），请先在 cf-api 重新签发"
+          : "studio 暂时不可用，请稍后重试",
     };
   }
 

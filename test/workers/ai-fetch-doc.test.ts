@@ -11,8 +11,10 @@ import { exports as rawExports } from "cloudflare:workers";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { env } from "./apply-migrations";
+import { seedPlatformCreds } from "./fake-cf-api";
 
 const BASE = "https://crm.test";
+const CF_BASE = "https://api.cf.test";
 const ENTRY = "https://docs.example.com/docs/api/index.html";
 const worker = rawExports as unknown as {
   default: { fetch(request: Request): Promise<Response> };
@@ -52,11 +54,26 @@ const ENTRY_HTML = `
   <main><h1>概述</h1><p>支付 API 总览</p></main>
 `;
 
-function fakeFetch(options: { empty?: boolean; dnsIp?: string; entryHtml?: string } = {}): { impl: typeof fetch; calls: string[] } {
+function fakeFetch(
+  options: { empty?: boolean; dnsIp?: string; entryHtml?: string; tenantStatus?: "active" | "inactive" } = {},
+): { impl: typeof fetch; calls: string[] } {
   const calls: string[] = [];
   const impl = (async (input: RequestInfo | URL) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
     calls.push(url);
+    // 账户状态（AI 选页前会读；契约 `tenant-status.md` 租户面）
+    if (url === `${CF_BASE}/api/v1/account/status`) {
+      const inactive = options.tenantStatus === "inactive";
+      return new Response(
+        JSON.stringify({
+          tenant: "42",
+          status: inactive ? "inactive" : "active",
+          inactive_reason: inactive ? "frozen" : null,
+          checked_at: new Date().toISOString(),
+        }),
+        { headers: { "content-type": "application/json" } },
+      );
+    }
     if (url.startsWith("https://cloudflare-dns.com/dns-query")) {
       return new Response(JSON.stringify({ Answer: [{ data: options.dnsIp ?? "93.184.216.34" }] }), {
         headers: { "content-type": "application/dns-json" },
@@ -89,6 +106,8 @@ function enableAi(content: string): void {
 }
 
 beforeAll(async () => {
+  // AI 动作前要读账户状态（契约 `tenant-status.md`）；不配凭据会 fail closed
+  await seedPlatformCreds(env.DB, { base: CF_BASE, token: "cv_api_test" });
   // 用 setup 端点生成密码哈希（服务端同一套 WebCrypto），避免测试常量在 workerd 里的兼容差异
   (env as unknown as Record<string, unknown>).SETUP_TOKEN = "test-setup-token";
   const setup = await call("/api/admin/setup", {
@@ -173,6 +192,18 @@ describe("文档网址抓取", () => {
     expect(body.pages[0]!.text).toContain("甲".repeat(25_000));
     expect(body.warnings.join("\n")).not.toContain("入口页正文超过");
     expect(body.warnings.join("\n")).not.toContain("没有发现明显的下单/通知/查单页面");
+  });
+
+  it("账户冻结 → 不花 AI 的钱：仍抓文档，`ai_used:false`（AI 选页被跳过）", async () => {
+    enableAi('{"pages":[1,2]}');
+    const fake = fakeFetch({ tenantStatus: "inactive" });
+    vi.stubGlobal("fetch", fake.impl);
+    const res = await call("/api/admin/gateways/ai-fetch-doc", { method: "POST", body: { url: ENTRY } });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { ai_used: boolean; pages: { reason: string }[] };
+    expect(body.ai_used).toBe(false);
+    expect(body.pages.some((p) => p.reason === "keyword")).toBe(true);
+    expect(body.pages.some((p) => p.reason === "ai")).toBe(false);
   });
 
   it("有 AI → 按 AI 返回的编号选页", async () => {

@@ -61,6 +61,10 @@ npx wrangler login      # scope 要含 ai (write)
 （同账号建 `studio-dev` 网关并配 DeepSeek BYOK）；`CLOUDFLARE_GATEWAY_ID= npm run dev:local`
 关闭 AI（面板显示未配置）。线上网关的调用会真花钱、真写网关日志。
 
+> AI 动作前会读 cf-api 的账户状态（契约 `tenant-status.md`）。本地把 `CF_API_BASE`
+> 指到 `node scripts/fake-cf-api.mjs`（它会回答 `active`），并在后台「设置 → cf-api 对接」
+> 填 `cv_api_local`；否则 AI 会被 fail closed 挡掉。
+
 默认模型是 `deepseek/deepseek-flash`，走 **provider-native + 网关 BYOK**：
 用你自己的 DeepSeek 账号即可，不需要 Cloudflare Unified Billing credits。
 要换模型显式指定即可，例如

@@ -13,6 +13,7 @@
 
 import { AI_LIMITS, aiRuntime, generateAiDraft } from "../payments/ai";
 import { evaluateAiDraft } from "../payments/ai-gate";
+import { aiGateBlock, tenantStatusFor } from "../platform/tenant-status";
 
 import type { Env } from "../env";
 
@@ -86,6 +87,13 @@ export async function handleAdminGatewayAi(
   if ((await draftsUsedLastHour(env, now)) >= AI_LIMITS.perHour) {
     return fail(429, "ai_rate_limited", `每小时最多生成 ${AI_LIMITS.perHour} 次，请稍后再试`);
   }
+
+  /**
+   * **花钱之前先看账户状态**（契约 `tenant-status.md`）：冻结 / 停用 / 注销 / 读不到
+   * 一律不发这次模型请求。只挡 AI —— 模板导入、手填、其余后台功能都不受影响。
+   */
+  const blocked = aiGateBlock(await tenantStatusFor(env));
+  if (blocked) return fail(blocked.http, blocked.code, blocked.message);
 
   // 调用 → 校验 → 失败把 errors 回灌重写（最多 AI_LIMITS.maxAttempts 次）
   const generation = await generateAiDraft(runtime, document);

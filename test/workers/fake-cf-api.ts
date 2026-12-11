@@ -31,6 +31,11 @@ export interface FakeCfApi {
   base: string;
   token: string;
   customers: Map<number, FakeCustomer>;
+  /**
+   * 租户状态（`GET /api/v1/account/status`，契约 `tenant-status.md`）。
+   * 默认 `active`；改成 `inactive` / `deleted` 或给 `failStatus` 就能钉住 AI 被挡的路径。
+   */
+  tenantStatus: { status: "active" | "inactive" | "deleted"; inactive_reason: "frozen" | "expired" | null; failStatus: number | null };
   /** 记录每次落账写的控制参数，便于断言"字节而不是 GB" */
   patches: { id: number; body: Record<string, unknown> }[];
   /**
@@ -54,6 +59,11 @@ export function installFakeCfApi(
   opts: { lines?: unknown[] } = {},
 ): FakeCfApi {
   const customers = new Map<number, FakeCustomer>();
+  const tenantStatus: FakeCfApi["tenantStatus"] = {
+    status: "active",
+    inactive_reason: null,
+    failStatus: null,
+  };
   const patches: { id: number; body: Record<string, unknown> }[] = [];
   const failures = { remaining: 0, status: 500 };
   let idSeq = 4200;
@@ -73,6 +83,17 @@ export function installFakeCfApi(
 
     const method = (init?.method ?? "GET").toUpperCase();
     const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+
+    // 租户状态（AI 动作前会读；契约 `tenant-status.md` 租户面）
+    if (url.pathname === "/api/v1/account/status" && method === "GET") {
+      if (tenantStatus.failStatus) return json({ error: "internal" }, tenantStatus.failStatus);
+      return json({
+        tenant: "42",
+        status: tenantStatus.status,
+        inactive_reason: tenantStatus.inactive_reason,
+        checked_at: new Date().toISOString(),
+      });
+    }
 
     // 线路目录（只读）
     if (url.pathname === "/api/v1/lines" && method === "GET") {
@@ -151,6 +172,7 @@ export function installFakeCfApi(
     base,
     token: "cv_api_test",
     customers,
+    tenantStatus,
     patches,
     failures,
     restore: () => {

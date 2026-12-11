@@ -213,6 +213,8 @@
 | 输出不合法 | `422 invalid_draft` + `details.errors[]`（字段路径 + 原因）+ `details.attempts` |
 | 未配置 | `503 ai_unavailable`（没配 AI binding / `CLOUDFLARE_GATEWAY_ID`，或租户 ID 不是数字） |
 | 超限 | `429 ai_rate_limited`，每小时 20 次 |
+| 账户不可用 | `403 ai_account_blocked`（冻结 / 停用 / 注销 / 凭据被拒），**一次模型调用都不发生** |
+| 读不到账户状态 | `503 ai_gate_unreachable`（cf-api 不可达/5xx/超时），同样不调模型 |
 | 模型故障 | `502 ai_upstream_error`，不把厂商原始报文回给前端 |
 
 URL 抓取响应：
@@ -237,6 +239,22 @@ URL 抓取响应：
 ```
 
 配置与 site-studio **同一套**：AI binding → AI Gateway，Worker 里没有任何厂商 key。
+
+### 8.1 花钱前先读账户状态
+
+两个端点调模型之前都会读 cf-api 的**租户状态**（契约
+`clever-vpn-docs/docs/contracts/services/cf-api/tenant-status.md`，租户面
+`GET /api/v1/account/status`，用本租户 D1 里那把 `cv_api_…`）：
+
+| 端点 | 被挡时的行为 |
+|---|---|
+| `ai-draft` | `403 ai_account_blocked` / `503 ai_gate_unreachable`，**不调模型**、不写审计 |
+| `ai-fetch-doc` | **仍抓文档**，只是不用 AI 选页（改用关键词选页），响应 `ai_used:false` |
+
+判据只有账户状态（`active` / `inactive(frozen|expired)` / `deleted`）；不判余额、不判身份。
+读不到 **fail closed**（说"暂时无法确认"，不是放行）。实现：`src/platform/tenant-status.ts`。
+本地联调时 `scripts/fake-cf-api.mjs` 会回答 `active`；不接平台（或那个假平台上没配
+`cf_api` 凭据）时 AI 会被挡 —— 这是刻意的，AI 花的是平台网关的钱。
 
 | 项 | 说明 |
 |---|---|

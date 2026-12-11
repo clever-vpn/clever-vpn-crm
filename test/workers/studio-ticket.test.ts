@@ -224,7 +224,6 @@ describe("出示给 studio 的东西", () => {
 describe("studio 的拒绝与故障", () => {
   const cases: Array<{ status: number; error: string; expectStatus: number; word: string }> = [
     { status: 401, error: "studio_tenant_token_invalid", expectStatus: 409, word: "重新签发" },
-    { status: 403, error: "studio_tenant_denied", expectStatus: 403, word: "未开通" },
     { status: 503, error: "studio_not_configured", expectStatus: 502, word: "稍后重试" },
     { status: 502, error: "studio_platform_unreachable", expectStatus: 502, word: "稍后重试" },
   ];
