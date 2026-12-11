@@ -11,7 +11,7 @@
 import { describe, expect, it } from "vitest";
 
 import { unusedOf } from "../src/site/bake";
-import { renderTemplate } from "../src/site/render";
+import { renderTemplate } from "../src/site/render.mjs";
 import { SETTING_FIELDS, buildScope } from "../src/site/settings";
 import { seedFiles } from "../src/site/source";
 

@@ -234,3 +234,20 @@ export const SAMPLE_PLANS_RAW = [
     store_product_id: {},
   },
 ] as const;
+
+/**
+ * L1 假接口需要的**原始返回**（`/plans` / `/me` / `/subscription` / `/orders`）。
+ *
+ * 视图模型是 SDK 映射后的结果；L1 里跑的是**真 SDK**，所以必须喂原始形状。
+ * 与 `SAMPLE_PLANS_RAW` 同一个来源，避免两处漂移。
+ */
+export function sampleRawOf(sample: SampleData) {
+  return {
+    plans: SAMPLE_PLANS_RAW,
+    me: { user: sample.me.user, referral: sample.me.referral },
+    subscription: sample.me.subscription
+      ? { ...sample.me.subscription, code: "SAMPLE-CODE-0000" }
+      : null,
+    orders: { items: sample.orders },
+  };
+}

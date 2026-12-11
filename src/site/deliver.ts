@@ -6,7 +6,7 @@
  *
  * 这个文件几乎全是**校验**，因为它是唯一一个"外部内容进入我们存储"的入口：
  *
- *   · `engine` 不一致 ⇒ 拒。渲染器不同，"预览长这样"就没有意义（§4.2）。
+ *   · `engine` 不一致 ⇒ `409 site_engine_changed`。预览后 CRM 换过引擎，刷新预览再发。
  *   · `contract` 不一致 ⇒ 拒。模板引用的字段在当前契约里没了，不做"尽力渲染"。
  *   · 逐文件 `sha256`/`bytes` 与 `content_b64` 不符 ⇒ 拒。**整包拒**，不留半份。
  *   · 用**当前数据**渲染一遍 `.html`：出现 `missing` 路径（H1）⇒ 拒，并列出路径。
@@ -18,7 +18,7 @@
 
 import { ENGINE_ID } from "./engine.generated";
 import { SITE_CONTRACT } from "./meta";
-import { renderTemplate } from "./render";
+import { renderTemplate } from "./render.mjs";
 import { ALLOWED_EXT } from "./bake";
 import { buildScope, readSiteSettings } from "./settings";
 import { SITE_LIMITS } from "./limits";
@@ -164,7 +164,11 @@ export async function deliverSite(
   }
   const engine = String(manifest.engine ?? "");
   if (engine !== ENGINE_ID) {
-    return fail(422, "site_engine_unsupported", `引擎不一致：模板 ${engine || "(空)"}，本 CRM ${ENGINE_ID}`);
+    return fail(
+      409,
+      "site_engine_changed",
+      `引擎在预览后变过：模板 ${engine || "(空)"}，本 CRM ${ENGINE_ID}；刷新预览再发布`,
+    );
   }
   if (Number(manifest.contract) !== SITE_CONTRACT) {
     return fail(

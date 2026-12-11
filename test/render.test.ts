@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { renderTemplate } from "../src/site/render";
+import { renderTemplate } from "../src/site/render.mjs";
 
 const scope = {
   site: { name: "Acme", tagline: "" },
