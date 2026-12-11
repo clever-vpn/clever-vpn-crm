@@ -11,6 +11,7 @@
 import { AI_LIMITS, aiRuntime } from "../payments/ai";
 import { DocFetchError, fetchDocFromUrl } from "../payments/doc-fetch";
 import { selectDocPages } from "../payments/doc-select";
+import { aiGateBlock, tenantStatusFor } from "../platform/tenant-status";
 
 import type { Env } from "../env";
 
@@ -80,7 +81,18 @@ export async function handleAdminGatewayDocFetch(
 
   // AI 不可用（未配置/租户 ID 非数字）时仍可抓：走关键词选页
   const runtime = aiRuntime(env, tenantId);
-  const selectPages = runtime ? (links: Parameters<typeof selectDocPages>[1]) => selectDocPages(runtime, links) : undefined;
+  /**
+   * **账户状态只影响 AI 选页**：非 active 就不花这笔钱，改用关键词选页 ——
+   * 抓文档本身不产生 AI 费用，不该被账户状态连累（契约 `tenant-status.md` §4）。
+   */
+  const blocked = runtime ? aiGateBlock(await tenantStatusFor(env)) : null;
+  if (blocked) {
+    console.warn(`[ai-fetch] AI 选页已跳过（${blocked.code}）；改用关键词选页`);
+  }
+  const selectPages =
+    runtime && !blocked
+      ? (links: Parameters<typeof selectDocPages>[1]) => selectDocPages(runtime, links)
+      : undefined;
 
   try {
     const result = await fetchDocFromUrl(url, { selectPages });

@@ -8,9 +8,12 @@
  *   4. 非法输出 → 422 可解释错误；每秒/每小时限流 → 429。
  */
 import { exports as rawExports } from "cloudflare:workers";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { beforeAll, afterEach, describe, expect, it, vi } from "vitest";
 
 import { env } from "./apply-migrations";
+import { installFakeCfApi, seedPlatformCreds } from "./fake-cf-api";
+
+import type { FakeCfApi } from "./fake-cf-api";
 
 const BASE = "https://crm.test";
 const DEV_PASSWORD_HASH =
@@ -21,6 +24,8 @@ const worker = rawExports as unknown as {
 };
 
 let cookie = "";
+/** 假的 cf-api：AI 动作前要读账户状态（契约 `tenant-status.md`），不装就 fail closed */
+let cf: FakeCfApi;
 
 function call(path: string, init: { method?: string; body?: unknown } = {}, withCookie = true) {
   const headers: Record<string, string> = { "x-crm-request": "1" };
@@ -115,6 +120,8 @@ async function draftRows(): Promise<number> {
 }
 
 beforeAll(async () => {
+  cf = installFakeCfApi("https://api.cf.test");
+  await seedPlatformCreds(env.DB, cf);
   const now = new Date().toISOString();
   await env.DB.prepare(
     `INSERT INTO admin_users (email, password_hash, totp_enabled, created_at, updated_at)
@@ -128,6 +135,13 @@ beforeAll(async () => {
   });
   expect(login.status).toBe(200);
   cookie = (login.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+});
+
+afterEach(() => {
+  // 每个用例自己改过的状态复位（默认 = 账户正常）
+  cf.tenantStatus.status = "active";
+  cf.tenantStatus.inactive_reason = null;
+  cf.tenantStatus.failStatus = null;
 });
 
 describe("AI 配置助手端点", () => {
@@ -150,6 +164,31 @@ describe("AI 配置助手端点", () => {
     await configureAi();
     const ready = (await (await call("/api/admin/gateways")).json()) as { ai_ready: boolean };
     expect(ready.ai_ready).toBe(true);
+  });
+
+  it("账户冻结 → 403 ai_account_blocked，且一次模型调用都不发生", async () => {
+    const run = vi.fn();
+    await configureAi(run as never);
+    cf.tenantStatus.status = "inactive";
+    cf.tenantStatus.inactive_reason = "frozen";
+
+    const res = await call("/api/admin/gateways/ai-draft", { method: "POST", body: { document: DOCUMENT } });
+    expect(res.status).toBe(403);
+    const body = (await res.json()) as { error: string; message: string };
+    expect(body.error).toBe("ai_account_blocked");
+    expect(body.message).toContain("冻结");
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("读不到账户状态（平台 500）→ 503 ai_gate_unreachable，且不调模型", async () => {
+    const run = vi.fn();
+    await configureAi(run as never);
+    cf.tenantStatus.failStatus = 500;
+
+    const res = await call("/api/admin/gateways/ai-draft", { method: "POST", body: { document: DOCUMENT } });
+    expect(res.status).toBe(503);
+    expect(((await res.json()) as { error: string }).error).toBe("ai_gate_unreachable");
+    expect(run).not.toHaveBeenCalled();
   });
 
   it("文档太短 / 太大 → 400（不调模型）", async () => {

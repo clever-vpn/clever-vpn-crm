@@ -61,6 +61,17 @@ const server = createServer(async (req, res) => {
     return send(res, 401, { error: "unauthorized" });
   }
 
+  // 租户状态（契约 `tenant-status.md` 租户面）：本地永远"账户正常"。
+  // AI 动作前会读它；不回这一条，本地 AI 会被 fail closed 挡掉。
+  if (url.pathname === "/api/v1/account/status" && (req.method ?? "GET").toUpperCase() === "GET") {
+    return send(res, 200, {
+      tenant: "0",
+      status: "active",
+      inactive_reason: null,
+      checked_at: new Date().toISOString(),
+    });
+  }
+
   const match = url.pathname.match(/^\/api\/v1\/customers(?:\/(\d+))?$/);
   if (!match) return send(res, 404, { error: "not found" });
 

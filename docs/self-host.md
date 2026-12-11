@@ -117,6 +117,11 @@ Variables（明文）：
 2. 在该网关里加 **DeepSeek BYOK key**，别名用 `default`
    （binding 路径只读 `default` 别名）；
 3. 仓库 → Settings → Variables 设 `CLOUDFLARE_GATEWAY_ID` = 网关名；
+> **花钱前会读账户状态**：AI 动作前 CRM 会调 cf-api 的
+> `GET /api/v1/account/status`（用上面§2.6 那套 cf-api 对接的租户 token）。读不到或账户
+> 不是 `active` 时 AI 会被暂停（`403 ai_account_blocked` / `503 ai_gate_unreachable`），
+> 其余功能不受影响。
+
 4. 重新跑一次 deploy（`ai` binding 已在 `wrangler.jsonc`；deploy 会把
    `CLOUDFLARE_GATEWAY_ID` 渲染成你设的 Variable，不设就是空 = 不启用）。
    本地 `npm run dev:local` 默认连线上网关 `studio`，需要先 `wrangler login`；
