@@ -6,7 +6,7 @@
  * `d1_migrations` 台账里的文件名集合必须与 `files[].name` 集合相等 ——
  * 缺就 `batch` 补上，多就是"库比代码新"，拒绝服务。
  *
- * `schemaVersion`（sha256:be5e2ab675861e0d）是全部 `(name, sql)` 的内容指纹，
+ * `schemaVersion`（sha256:e72fd9cef11317b7）是全部 `(name, sql)` 的内容指纹，
  * 只用于日志与排障 —— **不参与门禁判断**（判据是文件名集合，理由见 ADR
  * `0007-tenant-migration-execution.md`）。
  */
@@ -23,7 +23,7 @@ export const MIGRATION_BUNDLE: {
   readonly schemaVersion: string;
   readonly files: readonly EmbeddedMigrationFile[];
 } = {
-  "schemaVersion": "sha256:be5e2ab675861e0d",
+  "schemaVersion": "sha256:e72fd9cef11317b7",
   "files": [
     {
       "name": "0000_baseline.sql",
@@ -182,6 +182,13 @@ export const MIGRATION_BUNDLE: {
         "CREATE INDEX IF NOT EXISTS idx_site_releases_tenant_template ON site_releases (tenant_id, template_sha);",
         "ALTER TABLE site_pointer_log RENAME COLUMN from_n TO from_seq;",
         "ALTER TABLE site_pointer_log RENAME COLUMN to_n TO to_seq;"
+      ]
+    },
+    {
+      "name": "0010_output_vocab.sql",
+      "sha256": "c3a7214167a8598e92ba66c5533487f093a70aa11ac75d2e48f73f9b200c48a9",
+      "statements": [
+        "-- 输出侧命名：产物 → 输出（artifact → output）。\n-- 只改名，不动数据。SQLite 3.25+ 支持 RENAME COLUMN（D1 满足）。\nALTER TABLE site_releases RENAME COLUMN artifact_sha TO output_sha;"
       ]
     }
   ]

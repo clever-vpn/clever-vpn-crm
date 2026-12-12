@@ -1,23 +1,23 @@
 /**
- * 站点发布 / 烘焙：`烘焙（写 art/<sha>/）→ D1 记账 → KV 切指针`
+ * 站点发布 / 渲染：`渲染（写 art/<sha>/）→ D1 记账 → KV 切指针`
  *
  * 断言的重点不是"函数能跑"，而是**契约里那几条纪律真的成立**：
  *
- *   1. **顺序**：指针最后才切。所以烘焙/发布失败时 KV 里必须还是旧值（线上不受影响）。
- *   2. **产物按内容寻址**：`art/<sha>/` 写进去就不再改 —— 同内容只占一份，
+ *   1. **顺序**：指针最后才切。所以渲染/发布失败时 KV 里必须还是旧值（线上不受影响）。
+ *   2. **输出按内容寻址**：`art/<sha>/` 写进去就不再改 —— 同内容只占一份，
  *      不同内容绝不同目录（设置改了 ⇒ 新 sha）。
  *   3. **L0 闸门在服务端**：studio 可以被绕过，指针一翻就是线上，所以这里必须也拦。
- *   4. **设置改了不产生版本**：`reprintSite()` 只换指针的 `artifact_sha`。
+ *   4. **设置改了不产生版本**：`rerenderSite()` 只换指针的 `output_sha`。
  */
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { env } from "./apply-migrations";
-import { lintManifest } from "../../src/site/bake";
+import { lintManifest } from "../../src/site/render-site";
 import {
   activeKey,
   publishSite,
   readPointer,
-  reprintSite,
+  rerenderSite,
   siteState,
 } from "../../src/site/publish";
 import { storeTemplate } from "../../src/site/template-store";
@@ -54,16 +54,16 @@ async function sourceOf(
   return stored.sha;
 }
 
-/** 产物目录：内容寻址（`art/<sha>/`），sha 由发布/烘焙的返回值给 */
+/** 输出目录：内容寻址（`art/<sha>/`），sha 由发布/渲染的返回值给 */
 const artOf = (sha: string): string => `art/${sha.replace(/^sha256:/, "")}/`;
 
-const shaOf = (r: { ok: boolean; artifactSha?: string }): string => {
-  if (!r.ok || !r.artifactSha) throw new Error("发布/烘焙没有产物");
-  return r.artifactSha;
+const shaOf = (r: { ok: boolean; outputSha?: string }): string => {
+  if (!r.ok || !r.outputSha) throw new Error("发布/渲染没有输出");
+  return r.outputSha;
 };
 
 beforeEach(async () => {
-  // 每个用例从干净状态开始：清模板、清产物、清指针、清账
+  // 每个用例从干净状态开始：清模板、清输出、清指针、清账
   for (const prefix of [`sites/${TENANT}/`]) {
     const listed = await SITES.list({ prefix });
     for (const o of listed.objects) await SITES.delete(o.key);
@@ -107,7 +107,7 @@ describe("L0 闸门（服务端那一份）", () => {
 });
 
 describe("发布", () => {
-  it("模板进、产物出、指针指到 1", async () => {
+  it("模板进、输出出、指针指到 1", async () => {
     const sha = await sourceOf();
 
     const result = await publishSite(env, TENANT, { templateSha: sha, actor: "admin@test", apiBase: BASE });
@@ -115,7 +115,7 @@ describe("发布", () => {
     expect(result).toMatchObject({ ok: true, version: 1, files: 5 });
     const art = artOf(shaOf(result as never));
 
-    // 平台文件随产物烘焙：两个站点出口（自部署 / 托管）都只是读 R2，
+    // 平台文件随输出渲染：两个站点出口（自部署 / 托管）都只是读 R2，
     // SDK 只有这一份，不会因为出口实现不同而漂移。
     const sdk = await SITES.get(`${art}_crm/sdk.js`);
     expect(await sdk?.text()).toContain("window.SiteCrm = SiteCrm");
@@ -127,15 +127,15 @@ describe("发布", () => {
     // 子目录结构必须保留，否则 assets/app.css 会 404
     expect(await SITES.head(`${art}assets/app.css`)).not.toBeNull();
 
-    // 指针 = { 设计版本, 产物 }：`site-serve` 读它，只认 artifact_sha 取文件
+    // 指针 = { 设计版本, 输出 }：`site-serve` 读它，只认 output_sha 取文件
     expect(await readPointer(env, TENANT)).toMatchObject({
       releaseSeq: 1,
-      artifactSha: shaOf(result as never),
+      outputSha: shaOf(result as never),
       settingsRev: 0,
     });
   });
 
-  it("同内容再发一版 ⇒ 版本号 +1，但产物只有一份（内容寻址，不重复占字节）", async () => {
+  it("同内容再发一版 ⇒ 版本号 +1，但输出只有一份（内容寻址，不重复占字节）", async () => {
     const sha = await sourceOf();
     const first = await publishSite(env, TENANT, { templateSha: sha, apiBase: BASE });
     const second = await publishSite(env, TENANT, { templateSha: sha, apiBase: BASE });
@@ -146,7 +146,7 @@ describe("发布", () => {
     expect(await SITES.head(`${artOf(shaOf(first as never))}index.html`)).not.toBeNull();
     expect(await readPointer(env, TENANT)).toMatchObject({ releaseSeq: 2 });
 
-    // 两版都在账上（版本号是租户看的数字，与产物去重无关）
+    // 两版都在账上（版本号是租户看的数字，与输出去重无关）
     const rows = await env.DB.prepare(
       "SELECT COUNT(*) AS c FROM site_releases",
     ).first<{ c: number }>();
@@ -182,7 +182,7 @@ describe("发布", () => {
     const back = await publishSite(env, TENANT, { templateSha: first, idemKey: A, apiBase: BASE });
     expect(back).toMatchObject({ ok: true, version: 3, idempotent: false });
     expect(await readPointer(env, TENANT)).toMatchObject({ releaseSeq: 3 });
-    // 线上的字节 = 第一版（v1 那份产物原样还在，没有被 v2 覆盖过）
+    // 线上的字节 = 第一版（v1 那份输出原样还在，没有被 v2 覆盖过）
     expect(await (await SITES.get(`${artOf(shaOf(back as never))}index.html`))?.text()).toContain(
       "第一版",
     );
@@ -201,7 +201,7 @@ describe("发布", () => {
     expect(await readPointer(env, TENANT)).toMatchObject({ releaseSeq: 1 });
   });
 
-  it("L0 失败 ⇒ 不写产物、不记账、不切指针", async () => {
+  it("L0 失败 ⇒ 不写输出、不记账、不切指针", async () => {
     const sha = await sourceOf({ "style.css": "h1{color:red}" }); // 没有 index.html
 
     const result = await publishSite(env, TENANT, { templateSha: sha, apiBase: BASE });
@@ -243,7 +243,7 @@ describe("平台文件：发布时写 /_crm/config.js", () => {
     const r = await publishSite(env, TENANT, { templateSha: sha, apiBase: BASE });
     const art = artOf(shaOf(r as never));
 
-    // 模板里没有 `_crm/`（L0 直接拒），所以这三个只能由烘焙写
+    // 模板里没有 `_crm/`（L0 直接拒），所以这三个只能由渲染写
     for (const path of ["_crm/config.js", "_crm/sdk.js", "_crm/return.html"]) {
       const file = await SITES.get(`${art}${path}`);
       expect(file, path).toBeTruthy();
@@ -270,7 +270,7 @@ describe("平台文件：发布时写 /_crm/config.js", () => {
     expect((await platform?.text()) ?? "").toContain(BASE);
   });
 
-  it("没给 apiBase ⇒ 直接拒绝，不写产物", async () => {
+  it("没给 apiBase ⇒ 直接拒绝，不写输出", async () => {
     const sha = await sourceOf();
     const result = await publishSite(env, TENANT, { templateSha: sha });
     expect(result).toMatchObject({ ok: false, code: "api_base_missing" });
@@ -396,7 +396,7 @@ describe("站点设置：单行 JSON + rev 乐观锁", () => {
   });
 });
 
-describe("发布：把设置烘焙进产物", () => {
+describe("发布：把设置渲染进输出", () => {
   it("占位符替换；没设的用兜底名与派生版权行", async () => {
     const seed1 = await sourceOf({
       "index.html":
@@ -449,12 +449,12 @@ describe("发布：把设置烘焙进产物", () => {
     expect(html).toContain('href="mailto:help@acme.test"');
     expect(html).toContain("联系我们");
 
-    // 清掉邮箱再烘焙：`data-if` 判空 ⇒ 整段链接消失
+    // 清掉邮箱再渲染：`data-if` 判空 ⇒ 整段链接消失
     await saveSiteSettings(env, { values: { site: { name: "Acme" } } });
-    const again = await reprintSite(env, TENANT, { apiBase: BASE });
-    expect(again).toMatchObject({ ok: true, baked: true });
+    const again = await rerenderSite(env, TENANT, { apiBase: BASE });
+    expect(again).toMatchObject({ ok: true, rendered: true });
     const html2 = await (
-      await SITES.get(`${artOf((again as { artifactSha: string }).artifactSha)}index.html`)
+      await SITES.get(`${artOf((again as { outputSha: string }).outputSha)}index.html`)
     )?.text();
     expect(html2).toContain("<footer></footer>");
   });
@@ -483,7 +483,7 @@ describe("发布：把设置烘焙进产物", () => {
  * 还要多一趟改写 —— 对一个品牌站十来张图来说不值。
  *
  * 现在这条要盯住两件事：
- *   · 产物里**还是那个路径**（否则租户按路径取图会 404）；
+ *   · 输出里**还是那个路径**（否则租户按路径取图会 404）；
  *   · 文本引用**不被改动**（否则两处路径漂移，改完这一版下版就找不到了）。
  * 缓存失效靠 `must-revalidate` + ETag（见 `workers/site`），不再靠换文件名。
  */
@@ -504,10 +504,10 @@ describe("图片路径即 URL", () => {
       idemKey: `path-${Date.now()}-${Math.random()}`,
     });
     if (!res.ok) throw new Error(res.message);
-    return res.artifactSha;
+    return res.outputSha;
   }
 
-  it("产物里路径不变、引用不改写", async () => {
+  it("输出里路径不变、引用不改写", async () => {
     const prefix = artOf(await publishWith(PNG_A));
 
     const listed = await SITES.list({ prefix: `${prefix}assets/` });
@@ -521,7 +521,7 @@ describe("图片路径即 URL", () => {
     expect(css).toContain("url(assets/logo.png)");
   });
 
-  it("改了字节 ⇒ 新产物里是**同一个路径**的新字节（靠 revalidate 生效）", async () => {
+  it("改了字节 ⇒ 新输出里是**同一个路径**的新字节（靠 revalidate 生效）", async () => {
     const a = await publishWith(PNG_A);
     const b = await publishWith(PNG_B);
     // 字节变了 ⇒ 整版 sha 必须变（否则两份内容会撞进同一个 art/ 目录）

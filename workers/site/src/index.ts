@@ -204,15 +204,15 @@ async function platformHostOf(env: SiteEnv, slug: string): Promise<HostMap | nul
 }
 
 /**
- * 线上指针：**哪一次发布 + 哪份产物**。
+ * 线上指针：**哪一次发布 + 哪份输出**。
  *
- * `releaseSeq` 只用于展示/排障（`x-site-version`）；真正取文件用的是 `artifactSha`
- * —— 产物按内容寻址（`art/<sha>/`），所以"设置改了重新烘焙"不会覆盖任何已有字节。
+ * `releaseSeq` 只用于展示/排障（`x-site-version`）；真正取文件用的是 `outputSha`
+ * —— 输出按内容寻址（`art/<sha>/`），所以"设置改了重新渲染"不会覆盖任何已有字节。
  */
 interface Pointer {
   releaseSeq: number | null;
-  artifactSha: string;
-  bakedAt?: string;
+  outputSha: string;
+  renderedAt?: string;
   settingsRev?: number;
 }
 
@@ -220,10 +220,10 @@ function activePointer(env: SiteEnv, tenant: string): Promise<Pointer | null> {
   return remembered<Pointer | null>(`active:${tenant}`, ACTIVE_TTL, async () => {
     try {
       const raw = (await env.HOSTS.get(`site:${tenant}:active`, "json")) as Partial<Pointer> | null;
-      if (!raw || typeof raw.artifactSha !== "string" || !raw.artifactSha) return null;
+      if (!raw || typeof raw.outputSha !== "string" || !raw.outputSha) return null;
       return {
         releaseSeq: typeof raw.releaseSeq === "number" ? raw.releaseSeq : null,
-        artifactSha: raw.artifactSha,
+        outputSha: raw.outputSha,
       };
     } catch {
       return null;
@@ -231,7 +231,7 @@ function activePointer(env: SiteEnv, tenant: string): Promise<Pointer | null> {
   });
 }
 
-/** `art/<sha-hex>/` —— 与 CRM `src/site/bake.ts` 严格一致 */
+/** `art/<sha-hex>/` —— 与 CRM `src/site/render-site.ts` 严格一致 */
 export function artPrefix(sha: string): string {
   return `art/${sha.replace(/^sha256:/, "")}/`;
 }
@@ -244,7 +244,7 @@ function platformFile(path: string, map: HostMap, env: SiteEnv): Response | null
       headers: { "content-type": MIME.js!, "cache-control": "public, max-age=300" },
     });
   }
-  // `/_crm/sdk.js` 与 `/_crm/return.html` 不在这里：它们是**发布产物**的一部分
+  // `/_crm/sdk.js` 与 `/_crm/return.html` 不在这里：它们是**发布输出**的一部分
   // （`src/site/publish.ts` 每次发布写进 R2）。站点出口有两份实现（自部署这份、
   // 托管 `site-serve`），SDK 抄两遍必然漂移。
   //
@@ -262,7 +262,7 @@ function platformFile(path: string, map: HostMap, env: SiteEnv): Response | null
  *
  * 旧版本会 patch `window.fetch` 补 Authorization、并暴露 `window.CRM.token`——
  * 那等于把长期凭证交给页面脚本。现在凭证只存在 `/_crm/sdk.js` 的闭包里
- * （产物里那份，见 `src/site/sdk.ts`）。
+ * （输出里那份，见 `src/site/sdk.ts`）。
  */
 const SHIM_JS = `(function () {
   if (!window.CRM_API_BASE && window.console) { console.warn("[crm] CRM_API_BASE 未配置"); }
@@ -290,7 +290,7 @@ export default {
           host,
           tenant: map?.tenant_id ?? null,
           active: pointer?.releaseSeq ?? null,
-          artifact: pointer?.artifactSha ?? null,
+          output: pointer?.outputSha ?? null,
           platform: env.PLATFORM_VERSION,
         },
         { headers: { "cache-control": "no-store" } },
@@ -308,11 +308,11 @@ export default {
     }
 
     // `/_crm/config.js` 是**算出来的**（跟着域名走），由代码送；
-    // `/_crm/sdk.js` 与 `/_crm/return.html` 是**发布产物**，落到下面的 R2 读。
+    // `/_crm/sdk.js` 与 `/_crm/return.html` 是**发布输出**，落到下面的 R2 读。
     if (url.pathname.startsWith("/_crm/")) {
       const res = platformFile(url.pathname, map, env);
       if (res) return res;
-      // 其余 `/_crm/*` 当成普通产物继续往下走（不再 404）
+      // 其余 `/_crm/*` 当成普通输出继续往下走（不再 404）
     }
 
     const active = await activePointer(env, map.tenant_id);
@@ -321,7 +321,7 @@ export default {
     const rel = safePath(url.pathname);
     if (!rel) return new Response("bad path", { status: 400 });
 
-    const key = `${artPrefix(active.artifactSha)}${rel}`;
+    const key = `${artPrefix(active.outputSha)}${rel}`;
 
     const headersFor = (meta: R2Object): Headers => {
       const headers = new Headers({
@@ -334,7 +334,7 @@ export default {
           : "public, max-age=0, must-revalidate",
         "cache-tag": `site:${map.tenant_id}`,
         "x-site-version": String(active.releaseSeq ?? ""),
-        "x-site-artifact": active.artifactSha,
+        "x-site-output": active.outputSha,
       });
       if (meta.httpEtag) headers.set("etag", meta.httpEtag);
       return headers;

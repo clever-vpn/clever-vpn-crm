@@ -5979,7 +5979,7 @@ function normalizePath(raw) {
   }
   p = segs.join("/");
   if (p.startsWith(RESERVED_PREFIX)) {
-    return { ok: false, error: `${original}\uFF1A${RESERVED_PREFIX} \u7531\u5E73\u53F0\u6CE8\u5165\uFF0C\u4EA7\u7269\u4E0D\u5F97\u5305\u542B` };
+    return { ok: false, error: `${original}\uFF1A${RESERVED_PREFIX} \u7531\u5E73\u53F0\u6CE8\u5165\uFF0C\u8F93\u51FA\u4E0D\u5F97\u5305\u542B` };
   }
   const dot = p.lastIndexOf(".");
   if (dot <= 0) return { ok: false, error: `${original}\uFF1A\u7F3A\u5C11\u540E\u7F00\u540D` };

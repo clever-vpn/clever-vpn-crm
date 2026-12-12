@@ -6,7 +6,7 @@
  * - 体积规则：单文件 / 总量 / 文件数
  *
  * 为什么 `_crm/` 在这里就拦：那一整个目录由宿主注入（config / api / brand），
- * 产物里出现同名文件就等于让 AI 改登录与结算逻辑（见 site-runtime.md §3.1）。
+ * 输出里出现同名文件就等于让 AI 改登录与结算逻辑（见 site-runtime.md §3.1）。
  */
 
 export interface Limits {
@@ -46,7 +46,7 @@ export const TEXT_EXT = new Set([
   '.webmanifest',
 ]);
 
-/** 平台注入区：产物不得包含，任何写入尝试都拒绝 */
+/** 平台注入区：输出不得包含，任何写入尝试都拒绝 */
 export const RESERVED_PREFIX = '_crm/';
 
 export type PathResult = { ok: true; path: string } | { ok: false; error: string };
@@ -69,7 +69,7 @@ export function normalizePath(raw: string): PathResult {
   }
   p = segs.join('/');
   if (p.startsWith(RESERVED_PREFIX)) {
-    return { ok: false, error: `${original}：${RESERVED_PREFIX} 由平台注入，产物不得包含` };
+    return { ok: false, error: `${original}：${RESERVED_PREFIX} 由平台注入，输出不得包含` };
   }
   const dot = p.lastIndexOf('.');
   if (dot <= 0) return { ok: false, error: `${original}：缺少后缀名` };
@@ -107,7 +107,7 @@ export async function toStoredFiles(files: SiteFile[]): Promise<StoredFile[]> {
  * 这是 L0 静态闸门的第一步；发布前由 CRM 再跑一遍（不得只信 studio）。
  */
 /**
- * @param limits 一版产物的上限（**由调用方从 CRM 的 `meta.limits` 取**；缺省用兜底值）
+ * @param limits 一版输出的上限（**由调用方从 CRM 的 `meta.limits` 取**；缺省用兜底值）
  * @param blobs 草稿里的字节文件（图片 / 字体）。**必须带体积**：整版字节 = 文本 + 素材，
  *   只数文本会让"图多的站"在 studio 通过、到 CRM 才被打回
  */

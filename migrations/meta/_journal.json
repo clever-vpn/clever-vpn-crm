@@ -71,6 +71,13 @@
       "when": 1797041072395,
       "tag": "0009_template_vocab",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1797043937057,
+      "tag": "0010_output_vocab",
+      "breakpoints": true
     }
   ]
 }

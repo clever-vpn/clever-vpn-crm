@@ -17,7 +17,7 @@ describe('isFingerprinted', () => {
     expect(isFingerprinted('a.b.12345678.svg')).toBe(true);
   });
 
-  it('普通产物：没有指纹，必须回源校验', () => {
+  it('普通输出：没有指纹，必须回源校验', () => {
     expect(isFingerprinted('index.html')).toBe(false);
     expect(isFingerprinted('assets/site.css')).toBe(false);
     expect(isFingerprinted('assets/logo.webp')).toBe(false);

@@ -24,7 +24,7 @@ describe("取值 {{path}}", () => {
     expect(r.missing).toEqual([]);
   });
 
-  it("取不到 ⇒ 空串 + 记进 missing（绝不把花括号留在产物里）", () => {
+  it("取不到 ⇒ 空串 + 记进 missing（绝不把花括号留在输出里）", () => {
     const r = renderTemplate("<p>{{site.nickname}}</p>", scope);
     expect(r.html).toBe("<p></p>");
     expect(r.missing).toEqual(["site.nickname"]);

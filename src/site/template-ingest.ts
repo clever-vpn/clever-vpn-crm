@@ -10,7 +10,7 @@
  *   · `contract` 不一致 ⇒ 拒。模板引用的字段在当前契约里没了，不做"尽力渲染"。
  *   · 逐文件 `sha256`/`bytes` 与 `content_b64` 不符 ⇒ 拒。**整包拒**，不留半份。
  *   · 用**当前数据**渲染一遍 `.html`：出现 `missing` 路径（H1）⇒ 拒，并列出路径。
- *   · 渲染结果算一次 `artifact_sha256`，与 `manifest.preview.artifact_sha256` 比
+ *   · 渲染结果算一次 `output_sha256`，与 `manifest.preview.output_sha256` 比
  *     （§5.1）。不相等 = 租户看到的和真实数据渲染出来的不是同一页 ⇒ 拒。
  *
  * 校验顺序是刻意的：**先便宜后昂贵**（形状 → 摘要 → 渲染），渲染只发生在前面都过了之后。
@@ -19,7 +19,7 @@
 import { ENGINE_ID } from "./engine.generated";
 import { SITE_CONTRACT, siteCapabilities } from "./meta";
 import { renderTemplate } from "./render.mjs";
-import { ALLOWED_EXT } from "./bake";
+import { ALLOWED_EXT } from "./render-site";
 import { buildScope, readSiteSettings } from "./settings";
 import { SITE_LIMITS } from "./limits";
 import { checkTemplatePath, storeTemplate } from "./template-store";
@@ -71,7 +71,7 @@ export interface TemplateManifest {
   package?: unknown;
   engine?: unknown;
   contract?: unknown;
-  preview?: { artifact_sha256?: unknown } | null;
+  preview?: { output_sha256?: unknown } | null;
   signoff?: { by?: unknown; at?: unknown } | null;
   files?: { path?: unknown; sha256?: unknown; bytes?: unknown }[] | null;
 }
@@ -121,13 +121,13 @@ async function sha256Hex(bytes: Uint8Array): Promise<string> {
 }
 
 /**
- * 渲染后产物的指纹（契约 §5.1）：**只算 `.html` 页面**。
+ * 渲染后输出的指纹（契约 §5.1）：**只算 `.html` 页面**。
  *
  * CSS/JS/图片不算：它们不经渲染，算进去只是把同样的信息抄一遍。
  * `config.js` 与 `_crm/*` 也不算：一个在发布时被写死 CRM 地址，一个每次发布重新注入，
  * 算进去会让"同一版模板"的 sha 跟着部署地址变。
  */
-export async function artifactShaOf(
+export async function outputShaOf(
   files: { path: string; text: string }[],
   scope: Record<string, unknown>,
 ): Promise<{ sha: string; missing: string[] }> {
@@ -180,9 +180,9 @@ export async function ingestTemplate(
   }
   const signoffBy = String(manifest.signoff?.by ?? "").trim();
   if (!signoffBy) return fail(422, "site_signoff_missing", "缺租户签收（manifest.signoff.by）");
-  const claimedArtifact = String(manifest.preview?.artifact_sha256 ?? "").trim();
-  if (!/^sha256:[0-9a-f]{64}$/i.test(claimedArtifact)) {
-    return fail(422, "site_manifest_invalid", "manifest.preview.artifact_sha256 缺失或格式不对");
+  const claimedOutput = String(manifest.preview?.output_sha256 ?? "").trim();
+  if (!/^sha256:[0-9a-f]{64}$/i.test(claimedOutput)) {
+    return fail(422, "site_manifest_invalid", "manifest.preview.output_sha256 缺失或格式不对");
   }
 
   // ── 2) 文件：路径、保留前缀、体积 ────────────────────────────────────
@@ -292,22 +292,22 @@ export async function ingestTemplate(
     );
   }
 
-  const artifact = await artifactShaOf(
+  const output = await outputShaOf(
     [...texts.entries()].map(([path, text]) => ({ path, text })),
     scope,
   );
-  if (artifact.missing.length > 0) {
+  if (output.missing.length > 0) {
     return fail(422, "site_gate_hard_failed", "模板用了当前数据里没有的字段", [
-      `未声明的路径：${artifact.missing.join("、")}`,
+      `未声明的路径：${output.missing.join("、")}`,
       "字段清单在 GET /api/site/meta 的 capabilities 里；不能用模板自带的值补齐",
     ]);
   }
-  if (artifact.sha !== claimedArtifact.toLowerCase()) {
+  if (output.sha !== claimedOutput.toLowerCase()) {
     return fail(
       422,
       "site_preview_mismatch",
       "你签收的那一版与当前数据渲染出来的不是同一页",
-      [`你看到的：${claimedArtifact}`, `现在渲染：${artifact.sha}`, "数据改动过就重新预览再发布"],
+      [`你看到的：${claimedOutput}`, `现在渲染：${output.sha}`, "数据改动过就重新预览再发布"],
     );
   }
 

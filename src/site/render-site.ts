@@ -1,24 +1,24 @@
 /**
- * **烘焙**：把「一份模板 + 当前设置」渲染成产物，写进**内容寻址**的 `art/<sha>/`。
+ * **渲染**：把「一份模板 + 当前设置」渲染成输出，写进**内容寻址**的 `art/<sha>/`。
  *
  * 为什么它和发布是两件事（契约 `site-studio.md` §0.1 / D3）：
  *
  *   · **发布** = 租户在设计器里发布了一版模板：有签收、产生版本号（`site_releases` 一行）、
  *     所有租户都看得见"第 N 版"。
- *   · **烘焙** = 用**现在**的设置把**现在**这份模板渲染一遍。没有签收、不记账。
+ *   · **渲染** = 用**现在**的设置把**现在**这份模板渲染一遍。没有签收、不记账。
  *
  * 设置（站名、配色、首屏文案）是租户**关于自己的事实**，改它不该占一个发布版本号；
- * 但它确实要改变线上的字节 —— 所以保存设置之后自动重烘焙一次，指针只换 `artifact_sha`，
- * `release_seq` 不动。反过来，回滚模板时用**当前**设置重烘焙那个旧设计，
+ * 但它确实要改变线上的字节 —— 所以保存设置之后自动重渲染一次，指针只换 `output_sha`，
+ * `release_seq` 不动。反过来，回滚模板时用**当前**设置重渲染那个旧设计，
  * 于是"模板回退、设置不回退"。
  *
  * 内容寻址的三条纪律：
  *
- *   1. 目录键是**整版产物的 sha**（渲染后的全部文件 + 素材 + `_crm/*`），不是版本号
+ *   1. 目录键是**整版输出的 sha**（渲染后的全部文件 + 素材 + `_crm/*`），不是版本号
  *      —— 同内容只占一份，且永远不会"原地覆盖"。
  *   2. 指纹必须覆盖**全部文件**：只改 CSS（换主色）时页面结构一模一样，
  *      按页面算的指纹不会变，两份内容就会撞到同一个目录里，后一份把前一份覆盖掉。
- *   3. 写失败不留指针：指针由调用方在 bake 成功**之后**才切。
+ *   3. 写失败不留指针：指针由调用方在 render 成功**之后**才切。
  */
 import { SITE_LIMITS } from "./limits";
 import { contentTypeOfPath, isTextPath, readTemplate, defaultTemplateFiles, defaultTemplateSha } from "./template-store";
@@ -33,12 +33,12 @@ import type { Env } from "../env";
 export const artPrefix = (sha: string): string =>
   `art/${sha.replace(/^sha256:/, "")}/`;
 
-/** 平台文件（`_crm/*`）：每次烘焙重新写，模板里不允许有（L0 直接拒） */
+/** 平台文件（`_crm/*`）：每次渲染重新写，模板里不允许有（L0 直接拒） */
 export function platformFiles(apiBase: string): Array<[string, string, string]> {
   return [
     [
       "_crm/config.js",
-      `// 由 CRM 在烘焙时写入（不要手改；换域名请重新发布）\nwindow.CRM_API_BASE = ${JSON.stringify(apiBase)};\n`,
+      `// 由 CRM 在渲染时写入（不要手改；换域名请重新发布）\nwindow.CRM_API_BASE = ${JSON.stringify(apiBase)};\n`,
       "text/javascript; charset=utf-8",
     ],
     ["_crm/sdk.js", SDK_JS, "text/javascript; charset=utf-8"],
@@ -68,7 +68,7 @@ async function digestOf(entries: Entry[]): Promise<string> {
   return `sha256:${await sha256Hex(enc.encode(lines))}`;
 }
 
-export interface BakeInput {
+export interface RenderInput {
   /** 站点调 CRM 的地址：写进 `/_crm/config.js`，跟着租户的站点域名走 */
   apiBase: string;
   /** 模板 sha（`tpl/<sha>/`）；等于默认模板 sha 时用代码里的默认模板 */
@@ -77,14 +77,14 @@ export interface BakeInput {
   brandFallback?: string;
 }
 
-export type BakeResult =
+export type RenderResult =
   | {
       ok: true;
-      /** 整版产物的指纹，也是它在 `art/` 下的目录名 */
-      artifactSha: string;
+      /** 整版输出的指纹，也是它在 `art/` 下的目录名 */
+      outputSha: string;
       files: number;
       bytes: number;
-      /** 烘焙用的设置版本（界面上"设置 rev N"就是它） */
+      /** 渲染用的设置版本（界面上"设置 rev N"就是它） */
       settingsRev: number;
       /**
        * **S2**：设了值、但这份模板没用到（也看不出通过派生值用到）的路径。
@@ -97,7 +97,7 @@ export type BakeResult =
     }
   | { ok: false; code: string; message: string; issues?: string[] };
 
-const fail = (code: string, message: string, issues?: string[]): BakeResult => ({
+const fail = (code: string, message: string, issues?: string[]): RenderResult => ({
   ok: false,
   code,
   message,
@@ -105,16 +105,16 @@ const fail = (code: string, message: string, issues?: string[]): BakeResult => (
 });
 
 /**
- * 烘焙一份模板。**只写 `art/`，不动指针、不记账** —— 谁调它谁负责切指针。
+ * 渲染一份模板。**只写 `art/`，不动指针、不记账** —— 谁调它谁负责切指针。
  */
-export async function bakeSite(
+export async function renderSite(
   env: Env,
   tenantId: string,
-  input: BakeInput,
-): Promise<BakeResult> {
+  input: RenderInput,
+): Promise<RenderResult> {
   const sites = env.SITES;
   if (!sites) {
-    return fail("r2_not_configured", "没有绑定 SITES（R2）：站点产物无处可放。见 docs/self-host.md 的站点一节");
+    return fail("r2_not_configured", "没有绑定 SITES（R2）：站点输出无处可放。见 docs/self-host.md 的站点一节");
   }
   if (!tenantId) return fail("no_tenant", "拿不到租户 ID，不知道往哪个前缀写");
 
@@ -142,9 +142,9 @@ export async function bakeSite(
 
   // ── 2) L0：服务端最后一道（studio 可以被绕过）─────────────────────
   const issues = lintManifest(raw.map((f) => ({ key: f.path, size: f.body.byteLength })));
-  if (issues.length > 0) return fail("l0_failed", "产物没有通过发布前检查", issues);
+  if (issues.length > 0) return fail("l0_failed", "输出没有通过发布前检查", issues);
 
-  // ── 3) 渲染：设置是**现在**的值（这就是"设置改了就重烘焙"的意义）────
+  // ── 3) 渲染：设置是**现在**的值（这就是"设置改了就重渲染"的意义）────
   const settings = await readSiteSettings(env);
   const flat = setValues(settings.values);
   const scope = buildScope(settings, input.brandFallback ?? "我的站点");
@@ -187,17 +187,17 @@ export async function bakeSite(
     rendered.push([file.path, body, contentTypeOfPath(file.path)]);
   }
 
-  // 平台文件也算进产物（`/_crm/config.js` 里是租户的 CRM 地址，换域名 artifact 就得换）
+  // 平台文件也算进输出（`/_crm/config.js` 里是租户的 CRM 地址，换域名 output 就得换）
   for (const [path, body, type] of platformFiles(apiBase)) {
     const bytes = enc.encode(body);
     entries.push({ path, sha256: await sha256Hex(bytes), bytes: bytes.byteLength });
     rendered.push([path, body, type]);
   }
 
-  const artifactSha = await digestOf(entries);
+  const outputSha = await digestOf(entries);
 
   // ── 4) 写 `art/<sha>/`。同内容重复写是幂等的（字节完全一样）────────
-  const target = artPrefix(artifactSha);
+  const target = artPrefix(outputSha);
   let bytes = 0;
   for (const [path, body, type] of rendered) {
     const platform = path.startsWith("_crm/");
@@ -214,7 +214,7 @@ export async function bakeSite(
 
   return {
     ok: true,
-    artifactSha,
+    outputSha,
     files: rendered.length,
     bytes,
     settingsRev: settings.rev,
@@ -231,7 +231,7 @@ type BakeBody = string | Uint8Array | ArrayBuffer;
  * 返回的 HTML —— 实测（2026-11-19）自动注入完全不碰它；官方给这种情况的方案
  * 就是手动加载这一行。工具（GA4 / 客服）仍在租户的 CF 后台配，我们不碰。
  *
- * 插在渲染之后、写产物之前：源码保持干净，AI 编辑也删不掉它。
+ * 插在渲染之后、写输出之前：源码保持干净，AI 编辑也删不掉它。
  */
 const ZARAZ_TAG =
   '<script src="/cdn-cgi/zaraz/i.js" referrerpolicy="origin"></script>';
@@ -274,9 +274,9 @@ function referencedPaths(files: { path: string; body: BakeBody }[]): Set<string>
 }
 
 /**
- * S2：设了值但产物没用到。
+ * S2：设了值但输出没用到。
  *
- * 只从**设了值的路径**出发（没填的字段当然不会出现在产物里，那不是问题）。
+ * 只从**设了值的路径**出发（没填的字段当然不会出现在输出里，那不是问题）。
  * 派生值算消费：`{{site.footer}}` 内部用到 `site.name` / `site.legal_name`，
  * 模板不需要也不应该直接引用那两个 —— 否则页脚就会变成两个地方各写一段。
  */
@@ -323,14 +323,14 @@ export function extOf(key: string): string {
 }
 
 /**
- * 发布前检查（产物口径）：路径、扩展名、体积、必须有 `index.html`。
+ * 发布前检查（输出口径）：路径、扩展名、体积、必须有 `index.html`。
  *
  * 与 studio 侧共用同一套判据；CRM 这份是服务端最后一道，不能因为前端已经检过就跳过
  * —— studio 可以被绕过，指针一翻就是线上。
  */
 export function lintManifest(files: { key: string; size: number }[]): string[] {
   const issues: string[] = [];
-  if (files.length === 0) issues.push("产物为空");
+  if (files.length === 0) issues.push("输出为空");
   if (files.length > SITE_LIMITS.files) {
     issues.push(`文件数 ${files.length} 超过上限 ${SITE_LIMITS.files}`);
   }

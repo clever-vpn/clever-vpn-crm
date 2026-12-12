@@ -9,7 +9,7 @@
  * **不在这里做的事**：自定义域名（见 `admin/domains.ts`）、站点编辑（site-studio）、
  * 模板上传（构建期由 `npm run site:template:upload` 做）。
  */
-import { latestRelease, publishSite, reprintSite, rollbackSite, siteState } from "../site/publish";
+import { latestRelease, publishSite, rerenderSite, rollbackSite, siteState } from "../site/publish";
 import { buildScope, readSiteSettings, saveSiteSettings } from "../site/settings";
 
 import type { Env } from "../env";
@@ -27,7 +27,7 @@ const fail = (status: number, error: string, message?: string) =>
 /**
  * 站点调 CRM 的地址：`SITE_API_BASE` 配了就用它，否则就是这次请求的 origin。
  *
- * 它会被写进 `/_crm/config.js`（产物的一部分），所以必须是**租户站点能访问到**的
+ * 它会被写进 `/_crm/config.js`（输出的一部分），所以必须是**租户站点能访问到**的
  * 地址，不能拿 studio 的 origin 冒充。
  */
 function apiBaseOf(env: Env, request: Request): string {
@@ -59,7 +59,7 @@ export async function handleAdminSite(
     return json(await siteState(env, tenantId));
   }
 
-  // ── 品牌设置：发布时烘焙进产物，改完要重新发布才生效 ──
+  // ── 品牌设置：发布时渲染进输出，改完要重新发布才生效 ──
   if (method === "GET" && path === "/site/settings") {
     const settings = await readSiteSettings(env);
     // `scope` = 现在**真正生效**的值（颜色留空时它是跟随主题的那一套）。表单用它
@@ -81,10 +81,10 @@ export async function handleAdminSite(
     });
     if (result.ok) {
       /**
-       * **保存设置 = 自动重烘焙**（契约 §0.1 / D3）：发布版本不变，只换线上产物。
+       * **保存设置 = 自动重渲染**（契约 §0.1 / D3）：发布版本不变，只换线上输出。
        * 失败也要如实回："设置存了，但线上没换" —— 悄悄成功比失败更糟。
        */
-      const baked = await reprintSite(env, tenantId, {
+      const rendered = await rerenderSite(env, tenantId, {
         apiBase: apiBaseOf(env, request),
       });
       return json({
@@ -92,12 +92,12 @@ export async function handleAdminSite(
         ...result.settings,
         // 从没发布过 ⇒ 没有线上设计可烘：不报错，也没有 live
         live:
-          baked.ok && baked.baked
-            ? { artifactSha: baked.artifactSha, bakedAt: baked.bakedAt, settingsRev: baked.settingsRev }
+          rendered.ok && rendered.rendered
+            ? { outputSha: rendered.outputSha, renderedAt: rendered.renderedAt, settingsRev: rendered.settingsRev }
             : null,
-        ...(baked.ok
-          ? { unused_settings: baked.unusedSettings }
-          : { bake_error: { code: baked.code, message: baked.message, issues: baked.issues ?? [] } }),
+        ...(rendered.ok
+          ? { unused_settings: rendered.unusedSettings }
+          : { render_error: { code: rendered.code, message: rendered.message, issues: rendered.issues ?? [] } }),
       });
     }
     // 乐观锁冲突是 409，其余是 400：前端据此决定"提示重试"还是"指出哪个字段"
@@ -144,7 +144,7 @@ export async function handleAdminSite(
 
     /**
      * 回滚 = **模板回滚、设置不回滚**：把 `release_seq` 指回第 n 次发布，然后用
-     * **当前设置**重新烘焙一次 —— 所以线上品牌名/配色仍是现在这套，只有页面
+     * **当前设置**重新渲染一次 —— 所以线上品牌名/配色仍是现在这套，只有页面
      * 结构退回旧版。**不产生新版本**（`site_releases` 不增行），只写指针审计。
      */
     const result = await rollbackSite(env, tenantId, n, {
@@ -155,7 +155,7 @@ export async function handleAdminSite(
       const status = result.code === "unknown_version" ? 404 : 422;
       return json({ error: result.code, message: result.message, ...(result.issues ? { issues: result.issues } : {}) }, status);
     }
-    return json({ ok: true, active: n, live: result.artifactSha, bakedAt: result.bakedAt });
+    return json({ ok: true, active: n, live: result.outputSha, renderedAt: result.renderedAt });
   }
 
   return null;

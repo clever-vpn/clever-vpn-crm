@@ -31,8 +31,8 @@ import { buildScope, readSiteSettings, saveSiteSettings } from "./site/settings"
 import { templateOf } from "./site/templates";
 import { ingestTemplate, type TemplateInput } from "./site/template-ingest";
 import { sampleDataOf, sampleRawOf } from "./site/sample";
-import { ALLOWED_EXT } from "./site/bake";
-import { latestRelease, publishSite, reprintSite } from "./site/publish";
+import { ALLOWED_EXT } from "./site/render-site";
+import { latestRelease, publishSite, rerenderSite } from "./site/publish";
 import { SITE_LIMITS } from "./site/limits";
 import {
   checkTemplatePath,
@@ -68,7 +68,7 @@ async function markHourlyRun(env: Env, now: Date): Promise<void> {
 
 export type { Env };
 
-/** 管理后台是 SPA：构建产物落在 `admin/` 前缀下，**入口是 `/`** */
+/** 管理后台是 SPA：构建输出落在 `admin/` 前缀下，**入口是 `/`** */
 /**
  * 站点对外地址：优先 `SITE_URL`；多租户下用后台域里的 slug 拼 `{SITES_ROOT}`。
  *
@@ -360,10 +360,10 @@ export default {
           }
           const saved = result.settings;
           /**
-           * **保存设置 = 自动重烘焙**（契约 §0.1 / D3）：发布版本不动，只换线上产物，
-           * 所以设计器不需要再按一次"发布"。烘焙失败要如实回 —— 设置存了、线上没换。
+           * **保存设置 = 自动重渲染**（契约 §0.1 / D3）：发布版本不动，只换线上输出，
+           * 所以设计器不需要再按一次"发布"。渲染失败要如实回 —— 设置存了、线上没换。
            */
-          const baked = await reprintSite(env, scoped.tenantId, {
+          const rendered = await rerenderSite(env, scoped.tenantId, {
             apiBase: (env.SITE_API_BASE ?? "").trim() || new URL(request.url).origin,
           });
           return json({
@@ -373,12 +373,12 @@ export default {
             collections: saved.collections,
             scope: buildScope(saved, "我的站点"),
             live:
-              baked.ok && baked.baked
-                ? { artifactSha: baked.artifactSha, bakedAt: baked.bakedAt, settingsRev: baked.settingsRev }
+              rendered.ok && rendered.rendered
+                ? { outputSha: rendered.outputSha, renderedAt: rendered.renderedAt, settingsRev: rendered.settingsRev }
                 : null,
-            ...(baked.ok
-              ? { unused_settings: baked.unusedSettings }
-              : { bake_error: { code: baked.code, message: baked.message, issues: baked.issues ?? [] } }),
+            ...(rendered.ok
+              ? { unused_settings: rendered.unusedSettings }
+              : { render_error: { code: rendered.code, message: rendered.message, issues: rendered.issues ?? [] } }),
           });
         }
 
@@ -406,7 +406,7 @@ export default {
       }
 
       /**
-       * 发布（契约 §5）：**只有这一份实现**。studio 只能"发起"，渲染、写产物、切指针
+       * 发布（契约 §5）：**只有这一份实现**。studio 只能"发起"，渲染、写输出、切指针
        * 全在这里；它没有云凭据，也不该有。
        *
        * `apiBase` 用**本请求的 origin**：站点与 CRM 不同域，发上去之后没人能改它。
@@ -496,7 +496,7 @@ export default {
            */
           public_url: siteUrlOf(env, request),
           template_sha: published.templateSha,
-          artifact_sha: published.artifactSha,
+          output_sha: published.outputSha,
           default_template_sha: published.defaultTemplateSha,
           files: published.files,
           bytes: published.bytes,
@@ -575,7 +575,7 @@ export default {
 
     /**
      * 面板入口 = `/`：CRM 部署在自己的域名/面板域名上，没有理由让人记一层
-     * `/admin`。构建产物仍落在 `admin/` 前缀下（`ADMIN_INDEX`），这只影响
+     * `/admin`。构建输出仍落在 `admin/` 前缀下（`ADMIN_INDEX`），这只影响
      * 静态文件地址，不影响入口。
      *
      * 例外：自托管把官网配到别处（`SITE_URL`）时根路径归官网跳转，面板继续
