@@ -81,7 +81,7 @@ export async function handleAdminSite(
     });
     if (result.ok) {
       /**
-       * **保存设置 = 自动重烘焙**（契约 §0.1 / D3）：设计版本不变，只换线上产物。
+       * **保存设置 = 自动重烘焙**（契约 §0.1 / D3）：发布版本不变，只换线上产物。
        * 失败也要如实回："设置存了，但线上没换" —— 悄悄成功比失败更糟。
        */
       const baked = await reprintSite(env, tenantId, {
@@ -110,17 +110,17 @@ export async function handleAdminSite(
   if (method === "POST" && path === "/site/publish") {
     const body = await readBody(request);
     /**
-     * **默认发"最近一次发布的那份源包"**（租户在 studio 里发过就用它，从没发过就用
-     * 部署自带的种子）。
+     * **默认发"最近一次发布的那份模板"**（租户在 studio 里发过就用它，从没发过就用
+     * 部署自带的默认模板）。
      *
      * 这条默认值的意义：后台只改了设置（套餐价格、下载入口）时，点一次「发布」就该
-     * 用租户自己的页面重渲染，而不是退回种子把租户的改动抹掉。
+     * 用租户自己的页面重渲染，而不是退回默认模板把租户的改动抹掉。
      */
     const latest = await latestRelease(env, tenantId);
     const result = await publishSite(env, tenantId, {
       // 站点调 CRM 的地址：默认就是管理后台自己的 origin
       apiBase: (env.SITE_API_BASE ?? "").trim() || new URL(request.url).origin,
-      sourceSha: latest?.sourceSha,
+      templateSha: latest?.templateSha,
       trigger: "crm",
       actor,
     });
@@ -143,7 +143,7 @@ export async function handleAdminSite(
     if (!env.HOSTS) return fail(500, "kv_not_configured", "没有绑定 HOSTS（KV）");
 
     /**
-     * 回滚 = **设计回滚、身份不回滚**：把 `template_seq` 指回第 n 版，然后用
+     * 回滚 = **模板回滚、设置不回滚**：把 `release_seq` 指回第 n 次发布，然后用
      * **当前设置**重新烘焙一次 —— 所以线上品牌名/配色仍是现在这套，只有页面
      * 结构退回旧版。**不产生新版本**（`site_releases` 不增行），只写指针审计。
      */

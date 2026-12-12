@@ -12,13 +12,13 @@
  * | 字段 | 是什么 | 谁用它 |
  * |---|---|---|
  * | `api_version` | studio⇄CRM HTTP API 版本 | studio 的兼容检查 |
- * | `contract` | 数据契约版本（字段增删改语义才 +1） | 交付时协商：模板引用的字段在不在 |
+ * | `contract` | 数据契约版本（字段增删改语义才 +1） | 发布时协商：模板引用的字段在不在 |
  * | `engine` | 渲染引擎 = `render.mjs` 的 sha256 前 16 位 | studio 运行期取 `engine.mjs`，Loader 执行 |
  * | `guidance_id` | 平台知识（AI 规则）的内容版本 | studio 注入 system 区 |
  * | `sdk_version` | `window.SiteCrm` 版本 | 预览/线上对账 |
  * | `capabilities` | 字段路径 + kind + 上限 + 标签 + 提示 | studio 的规则注入、两个设置表单 |
  * | `palettes` | 成套配色建议（**不落库**） | 表单"一键填五个色" |
- * | `limits` | 体积上限（**唯一口径 = 整版字节**） | studio 的闸门 / 上传、CRM 的源包与产物校验 |
+ * | `limits` | 体积上限（**唯一口径 = 整版字节**） | studio 的闸门 / 上传、CRM 的模板与产物校验 |
  *
  * **故意不含**：套餐、订阅、订单、登录态（`plans` / `orders` / `subscription` / `me`）。
  * 那是运行期数据，只能经 `window.SiteCrm` 取，不能变成可填字段 —— 否则谁都能
@@ -46,12 +46,12 @@ import {
  *
  * 什么时候 +1：**删字段、改 kind、改上限、改语义**（破坏性）。
  * 只新增字段不算破坏性，但也要 +1 —— 老模板仍然能渲染，新模板需要新版才可用，
- * 所以交付时比对的是">= 本版本"里的**字段存在性**，不是数字相等。
+ * 所以发布时比对的是">= 本版本"里的**字段存在性**，不是数字相等。
  */
 export const SITE_CONTRACT = 8;
 
 /** studio⇄CRM HTTP API 的版本；与 `contract`（数据字段契约）分开。 */
-export const SITE_API_VERSION = 1;
+export const SITE_API_VERSION = 2;
 
 export type CapabilityKind =
   | "text"
@@ -298,7 +298,7 @@ export interface SiteMeta {
   /**
    * 体积上限：**唯一口径 = 整版字节**（文本 + 素材）。
    *
-   * 放在这里而不是各自写常量：studio 的闸门/上传与 CRM 的源包/产物校验必须同一个数，
+   * 放在这里而不是各自写常量：studio 的闸门/上传与 CRM 的模板/产物校验必须同一个数，
    * 分开写就是几份会漂移的常量（标准 `site-template.md` §9）。
    */
   limits: typeof SITE_LIMITS;

@@ -19,7 +19,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { env as testEnv } from "./apply-migrations";
 import { ENGINE_ID } from "../../src/site/engine.generated";
 import { SITE_CONTRACT } from "../../src/site/meta";
-import { artifactShaOf } from "../../src/site/deliver";
+import { artifactShaOf } from "../../src/site/template-ingest";
 import { buildScope, readSiteSettings } from "../../src/site/settings";
 import { handleStudioTicket } from "../../src/site/studio-ticket";
 import type { Env } from "../../src/env";
@@ -123,18 +123,19 @@ describe("入场 → 回电：一条链跑通", () => {
     expect((body.scope as { site?: { name?: string } }).site?.name).toBeTruthy();
   });
 
-  it("同一枚 sacc_ 能拉源包（没发布过 ⇒ 用部署自带的种子）", async () => {
+  it("同一枚 sacc_ 能拉模板（没发布过 ⇒ 用部署自带的默认模板）", async () => {
     const token = await enter();
 
     const res = await siteCall("/api/site/template", token);
     expect(res.status).toBe(200);
     const body = (await res.json()) as {
-      source: string;
+      from: string;
+      seq: number | null;
       sha: string;
       files: { path: string; content_b64: string }[];
     };
-    // Contract 14：没有"公共模板目录"了，种子在代码里（`seed.generated.ts`）
-    expect(body.source).toBe("seed");
+    // Contract 14：没有"公共模板目录"了，默认模板在代码里（`default-template.generated.ts`）
+    expect(body.from).toBe("default");
     expect(body.sha).toMatch(/^sha256:[0-9a-f]{64}$/);
     expect(body.files.map((f) => f.path)).toContain("index.html");
     expect(body.files.length).toBeGreaterThan(5);

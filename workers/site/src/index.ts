@@ -204,13 +204,13 @@ async function platformHostOf(env: SiteEnv, slug: string): Promise<HostMap | nul
 }
 
 /**
- * 线上指针：**哪一版设计 + 哪份产物**。
+ * 线上指针：**哪一次发布 + 哪份产物**。
  *
- * `templateSeq` 只用于展示/排障（`x-site-version`）；真正取文件用的是 `artifactSha`
+ * `releaseSeq` 只用于展示/排障（`x-site-version`）；真正取文件用的是 `artifactSha`
  * —— 产物按内容寻址（`art/<sha>/`），所以"设置改了重新烘焙"不会覆盖任何已有字节。
  */
 interface Pointer {
-  templateSeq: number | null;
+  releaseSeq: number | null;
   artifactSha: string;
   bakedAt?: string;
   settingsRev?: number;
@@ -222,7 +222,7 @@ function activePointer(env: SiteEnv, tenant: string): Promise<Pointer | null> {
       const raw = (await env.HOSTS.get(`site:${tenant}:active`, "json")) as Partial<Pointer> | null;
       if (!raw || typeof raw.artifactSha !== "string" || !raw.artifactSha) return null;
       return {
-        templateSeq: typeof raw.templateSeq === "number" ? raw.templateSeq : null,
+        releaseSeq: typeof raw.releaseSeq === "number" ? raw.releaseSeq : null,
         artifactSha: raw.artifactSha,
       };
     } catch {
@@ -289,7 +289,7 @@ export default {
         {
           host,
           tenant: map?.tenant_id ?? null,
-          active: pointer?.templateSeq ?? null,
+          active: pointer?.releaseSeq ?? null,
           artifact: pointer?.artifactSha ?? null,
           platform: env.PLATFORM_VERSION,
         },
@@ -333,7 +333,7 @@ export default {
           ? "public, max-age=31536000, immutable"
           : "public, max-age=0, must-revalidate",
         "cache-tag": `site:${map.tenant_id}`,
-        "x-site-version": String(active.templateSeq ?? ""),
+        "x-site-version": String(active.releaseSeq ?? ""),
         "x-site-artifact": active.artifactSha,
       });
       if (meta.httpEtag) headers.set("etag", meta.httpEtag);

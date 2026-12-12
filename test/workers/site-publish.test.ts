@@ -20,7 +20,7 @@ import {
   reprintSite,
   siteState,
 } from "../../src/site/publish";
-import { storeSource } from "../../src/site/source";
+import { storeTemplate } from "../../src/site/template-store";
 import {
   buildScope,
   readSiteSettings,
@@ -35,10 +35,10 @@ const SITES: R2Bucket = env.SITES!;
 const HOSTS: KVNamespace = env.HOSTS!;
 
 /**
- * 造一份**租户源包**并写进内容寻址存储，返回它的 sha。
+ * 造一份**租户模板**并写进内容寻址存储，返回它的 sha。
  *
- * Contract 14 之后没有"公共模板目录"这回事：种子在代码里（`seed.generated.ts`），
- * 租户的源包按 `tpl/<sha>/files/` 存。测试里用自己的一份，断言才有意义。
+ * Contract 14 之后没有"公共模板目录"这回事：默认模板在代码里（`default-template.generated.ts`），
+ * 租户的模板按 `tpl/<sha>/files/` 存。测试里用自己的一份，断言才有意义。
  */
 async function sourceOf(
   files: Record<string, string> = {
@@ -46,7 +46,7 @@ async function sourceOf(
     "assets/app.css": "h1{color:red}",
   },
 ): Promise<string> {
-  const stored = await storeSource(
+  const stored = await storeTemplate(
     env,
     Object.entries(files).map(([path, body]) => ({ path, body })),
   );
@@ -110,7 +110,7 @@ describe("发布", () => {
   it("模板进、产物出、指针指到 1", async () => {
     const sha = await sourceOf();
 
-    const result = await publishSite(env, TENANT, { sourceSha: sha, actor: "admin@test", apiBase: BASE });
+    const result = await publishSite(env, TENANT, { templateSha: sha, actor: "admin@test", apiBase: BASE });
     // 2 个模板文件 + 3 个平台文件（config / SDK / 支付回跳页）
     expect(result).toMatchObject({ ok: true, version: 1, files: 5 });
     const art = artOf(shaOf(result as never));
@@ -129,7 +129,7 @@ describe("发布", () => {
 
     // 指针 = { 设计版本, 产物 }：`site-serve` 读它，只认 artifact_sha 取文件
     expect(await readPointer(env, TENANT)).toMatchObject({
-      templateSeq: 1,
+      releaseSeq: 1,
       artifactSha: shaOf(result as never),
       settingsRev: 0,
     });
@@ -137,14 +137,14 @@ describe("发布", () => {
 
   it("同内容再发一版 ⇒ 版本号 +1，但产物只有一份（内容寻址，不重复占字节）", async () => {
     const sha = await sourceOf();
-    const first = await publishSite(env, TENANT, { sourceSha: sha, apiBase: BASE });
-    const second = await publishSite(env, TENANT, { sourceSha: sha, apiBase: BASE });
+    const first = await publishSite(env, TENANT, { templateSha: sha, apiBase: BASE });
+    const second = await publishSite(env, TENANT, { templateSha: sha, apiBase: BASE });
 
     expect(second).toMatchObject({ ok: true, version: 2 });
-    // 同样的源包 + 同样的设置 ⇒ 同一个 sha ⇒ 同一个目录
+    // 同样的模板 + 同样的设置 ⇒ 同一个 sha ⇒ 同一个目录
     expect(shaOf(second as never)).toBe(shaOf(first as never));
     expect(await SITES.head(`${artOf(shaOf(first as never))}index.html`)).not.toBeNull();
-    expect(await readPointer(env, TENANT)).toMatchObject({ templateSeq: 2 });
+    expect(await readPointer(env, TENANT)).toMatchObject({ releaseSeq: 2 });
 
     // 两版都在账上（版本号是租户看的数字，与产物去重无关）
     const rows = await env.DB.prepare(
@@ -169,42 +169,42 @@ describe("发布", () => {
     const A = "sha256:content-a";
     const B = "sha256:content-b";
 
-    const a = await publishSite(env, TENANT, { sourceSha: first, idemKey: A, apiBase: BASE });
-    const b = await publishSite(env, TENANT, { sourceSha: second, idemKey: B, apiBase: BASE });
+    const a = await publishSite(env, TENANT, { templateSha: first, idemKey: A, apiBase: BASE });
+    const b = await publishSite(env, TENANT, { templateSha: second, idemKey: B, apiBase: BASE });
     expect(a).toMatchObject({ ok: true, version: 1, idempotent: false });
     expect(b).toMatchObject({ ok: true, version: 2, idempotent: false });
 
     // 同一份内容连发两次 ⇒ 第二次才是幂等
-    const dup = await publishSite(env, TENANT, { sourceSha: second, idemKey: B, apiBase: BASE });
+    const dup = await publishSite(env, TENANT, { templateSha: second, idemKey: B, apiBase: BASE });
     expect(dup).toMatchObject({ ok: true, version: 2, idempotent: true });
 
     // 退回第一版：内容虽然和 v1 一样，但要成为 v3 —— 否则线上还停在第二版
-    const back = await publishSite(env, TENANT, { sourceSha: first, idemKey: A, apiBase: BASE });
+    const back = await publishSite(env, TENANT, { templateSha: first, idemKey: A, apiBase: BASE });
     expect(back).toMatchObject({ ok: true, version: 3, idempotent: false });
-    expect(await readPointer(env, TENANT)).toMatchObject({ templateSeq: 3 });
+    expect(await readPointer(env, TENANT)).toMatchObject({ releaseSeq: 3 });
     // 线上的字节 = 第一版（v1 那份产物原样还在，没有被 v2 覆盖过）
     expect(await (await SITES.get(`${artOf(shaOf(back as never))}index.html`))?.text()).toContain(
       "第一版",
     );
   });
 
-  it("源包内容没了 ⇒ 明确报错，指针不动", async () => {
+  it("模板内容没了 ⇒ 明确报错，指针不动", async () => {
     const sha = await sourceOf();
-    await publishSite(env, TENANT, { sourceSha: sha, apiBase: BASE });
-    // 清掉源包内容，模拟"内容存储被清过"
+    await publishSite(env, TENANT, { templateSha: sha, apiBase: BASE });
+    // 清掉模板内容，模拟"内容存储被清过"
     const listed = await SITES.list({ prefix: "tpl/" });
     for (const o of listed.objects) await SITES.delete(o.key);
 
-    const again = await publishSite(env, TENANT, { sourceSha: sha, apiBase: BASE });
-    expect(again).toMatchObject({ ok: false, code: "source_missing" });
+    const again = await publishSite(env, TENANT, { templateSha: sha, apiBase: BASE });
+    expect(again).toMatchObject({ ok: false, code: "template_missing" });
     // 关键：线上仍是 1，不是"半成品 2"
-    expect(await readPointer(env, TENANT)).toMatchObject({ templateSeq: 1 });
+    expect(await readPointer(env, TENANT)).toMatchObject({ releaseSeq: 1 });
   });
 
   it("L0 失败 ⇒ 不写产物、不记账、不切指针", async () => {
     const sha = await sourceOf({ "style.css": "h1{color:red}" }); // 没有 index.html
 
-    const result = await publishSite(env, TENANT, { sourceSha: sha, apiBase: BASE });
+    const result = await publishSite(env, TENANT, { templateSha: sha, apiBase: BASE });
     expect(result).toMatchObject({ ok: false, code: "l0_failed" });
     expect(await readPointer(env, TENANT)).toBeNull();
 
@@ -228,11 +228,11 @@ describe("状态", () => {
     const sha = await sourceOf();
     expect((await siteState(env, TENANT)).active).toBeNull();
 
-    await publishSite(env, TENANT, { sourceSha: sha, apiBase: BASE });
+    await publishSite(env, TENANT, { templateSha: sha, apiBase: BASE });
     const state = await siteState(env, TENANT);
     expect(state.active).toBe(1);
-    expect(state.sourceFrom).toBe("release:v1");
-    expect(state.releases[0]).toMatchObject({ seq: 1, source_sha: sha });
+    expect(state.templateFrom).toBe("release:v1");
+    expect(state.releases[0]).toMatchObject({ seq: 1, template_sha: sha });
   });
 });
 
@@ -240,10 +240,10 @@ describe("平台文件：发布时写 /_crm/config.js", () => {
   it("三个平台文件都在，config.js 写的是本次发布的 CRM 地址", async () => {
     const sha = await sourceOf();
 
-    const r = await publishSite(env, TENANT, { sourceSha: sha, apiBase: BASE });
+    const r = await publishSite(env, TENANT, { templateSha: sha, apiBase: BASE });
     const art = artOf(shaOf(r as never));
 
-    // 源包里没有 `_crm/`（L0 直接拒），所以这三个只能由烘焙写
+    // 模板里没有 `_crm/`（L0 直接拒），所以这三个只能由烘焙写
     for (const path of ["_crm/config.js", "_crm/sdk.js", "_crm/return.html"]) {
       const file = await SITES.get(`${art}${path}`);
       expect(file, path).toBeTruthy();
@@ -253,7 +253,7 @@ describe("平台文件：发布时写 /_crm/config.js", () => {
     expect(body).toContain(`window.CRM_API_BASE = ${JSON.stringify(BASE)}`);
   });
 
-  it("源包里带 config.js ⇒ 不再被特殊对待，就是普通文件（也不该有人再这么写）", async () => {
+  it("模板里带 config.js ⇒ 不再被特殊对待，就是普通文件（也不该有人再这么写）", async () => {
     // 契约 contract 6：根 `config.js` 已作废。这里只钉住"发布器不再改写它"，
     // 免得有人以为改它能生效。
     const sha = await sourceOf({
@@ -261,7 +261,7 @@ describe("平台文件：发布时写 /_crm/config.js", () => {
       "config.js": 'window.CRM_API_BASE = "https://crm.example.com";',
     });
 
-    const r = await publishSite(env, TENANT, { sourceSha: sha, apiBase: BASE });
+    const r = await publishSite(env, TENANT, { templateSha: sha, apiBase: BASE });
     const art = artOf(shaOf(r as never));
 
     const own = await SITES.get(`${art}config.js`);
@@ -272,7 +272,7 @@ describe("平台文件：发布时写 /_crm/config.js", () => {
 
   it("没给 apiBase ⇒ 直接拒绝，不写产物", async () => {
     const sha = await sourceOf();
-    const result = await publishSite(env, TENANT, { sourceSha: sha });
+    const result = await publishSite(env, TENANT, { templateSha: sha });
     expect(result).toMatchObject({ ok: false, code: "api_base_missing" });
     expect(await readPointer(env, TENANT)).toBeNull();
   });
@@ -406,7 +406,7 @@ describe("发布：把设置烘焙进产物", () => {
       values: { site: { name: "Acme VPN", tagline: "快、稳、不记日志" } },
     });
 
-    const r = await publishSite(env, TENANT, { sourceSha: seed1, apiBase: BASE });
+    const r = await publishSite(env, TENANT, { templateSha: seed1, apiBase: BASE });
     expect(r.ok).toBe(true);
 
     const html = await (await SITES.get(`${artOf(shaOf(r as never))}index.html`))?.text();
@@ -418,7 +418,7 @@ describe("发布：把设置烘焙进产物", () => {
 
   it("模板用了没有数据的路径 ⇒ 发布被拦，线上不变", async () => {
     const seed2 = await sourceOf({ "index.html": "<h1>{{site.nickname}}</h1>" });
-    const r = await publishSite(env, TENANT, { sourceSha: seed2, apiBase: BASE });
+    const r = await publishSite(env, TENANT, { templateSha: seed2, apiBase: BASE });
     expect(r).toMatchObject({ ok: false, code: "template_token_unknown" });
     expect(await readPointer(env, TENANT)).toBeNull();
   });
@@ -430,7 +430,7 @@ describe("发布：把设置烘焙进产物", () => {
     });
     await saveSiteSettings(env, { values: { site: { name: "Acme" } } });
 
-    const r = await publishSite(env, TENANT, { sourceSha: seed3, apiBase: BASE });
+    const r = await publishSite(env, TENANT, { templateSha: seed3, apiBase: BASE });
     const css = await (await SITES.get(`${artOf(shaOf(r as never))}site.css`))?.text();
     expect(css).toContain("--brand: #4f46e5");
   });
@@ -444,7 +444,7 @@ describe("发布：把设置烘焙进产物", () => {
       values: { site: { name: "Acme", contact_email: "help@acme.test" } },
     });
 
-    const r = await publishSite(env, TENANT, { sourceSha: seed4, apiBase: BASE });
+    const r = await publishSite(env, TENANT, { templateSha: seed4, apiBase: BASE });
     const html = await (await SITES.get(`${artOf(shaOf(r as never))}index.html`))?.text();
     expect(html).toContain('href="mailto:help@acme.test"');
     expect(html).toContain("联系我们");
@@ -467,7 +467,7 @@ describe("发布：把设置烘焙进产物", () => {
       values: { site: { name: '快 <script>不稳</h1>"' } },
     });
 
-    const r = await publishSite(env, TENANT, { sourceSha: seed5, apiBase: BASE });
+    const r = await publishSite(env, TENANT, { templateSha: seed5, apiBase: BASE });
     const html = await (await SITES.get(`${artOf(shaOf(r as never))}index.html`))?.text();
     expect(html).toContain(
       '<h1 title="快 &lt;script&gt;不稳&lt;/h1&gt;&quot;">快 &lt;script&gt;不稳&lt;/h1&gt;&quot;</h1>',
@@ -492,14 +492,14 @@ describe("图片路径即 URL", () => {
   const PNG_B = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 9, 9, 9, 9]);
 
   async function publishWith(png: Uint8Array): Promise<string> {
-    const stored = await storeSource(env, [
+    const stored = await storeTemplate(env, [
       { path: "index.html", body: '<!doctype html><img src="assets/logo.png">' },
       { path: "assets/site.css", body: ".hero{background:url(assets/logo.png)}" },
       { path: "assets/logo.png", body: png },
     ]);
     if (!stored.ok) throw new Error(stored.message);
     const res = await publishSite(env, TENANT, {
-      sourceSha: stored.sha,
+      templateSha: stored.sha,
       apiBase: BASE,
       idemKey: `path-${Date.now()}-${Math.random()}`,
     });

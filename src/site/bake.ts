@@ -1,16 +1,16 @@
 /**
- * **烘焙**：把「一份源包 + 当前设置」渲染成产物，写进**内容寻址**的 `art/<sha>/`。
+ * **烘焙**：把「一份模板 + 当前设置」渲染成产物，写进**内容寻址**的 `art/<sha>/`。
  *
  * 为什么它和发布是两件事（契约 `site-studio.md` §0.1 / D3）：
  *
- *   · **发布** = 租户在设计器里交付了一版设计：有签收、产生版本号（`site_releases` 一行）、
+ *   · **发布** = 租户在设计器里发布了一版模板：有签收、产生版本号（`site_releases` 一行）、
  *     所有租户都看得见"第 N 版"。
- *   · **烘焙** = 用**现在**的设置把**现在**这份设计渲染一遍。没有签收、不记账。
+ *   · **烘焙** = 用**现在**的设置把**现在**这份模板渲染一遍。没有签收、不记账。
  *
- * 设置（站名、配色、首屏文案）是租户**关于自己的事实**，改它不该占一个设计版本号；
+ * 设置（站名、配色、首屏文案）是租户**关于自己的事实**，改它不该占一个发布版本号；
  * 但它确实要改变线上的字节 —— 所以保存设置之后自动重烘焙一次，指针只换 `artifact_sha`，
- * `template_seq` 不动。反过来，回滚设计时用**当前**设置重烘焙那个旧设计，
- * 于是"设计回退、身份不回退"。
+ * `release_seq` 不动。反过来，回滚模板时用**当前**设置重烘焙那个旧设计，
+ * 于是"模板回退、设置不回退"。
  *
  * 内容寻址的三条纪律：
  *
@@ -21,7 +21,7 @@
  *   3. 写失败不留指针：指针由调用方在 bake 成功**之后**才切。
  */
 import { SITE_LIMITS } from "./limits";
-import { contentTypeOfPath, isTextPath, readSource, seedFiles, seedSha } from "./source";
+import { contentTypeOfPath, isTextPath, readTemplate, defaultTemplateFiles, defaultTemplateSha } from "./template-store";
 import { RETURN_HTML, SDK_JS } from "./sdk";
 import { renderTemplate } from "./render.mjs";
 import { isInternalSetting } from "./settings";
@@ -33,7 +33,7 @@ import type { Env } from "../env";
 export const artPrefix = (sha: string): string =>
   `art/${sha.replace(/^sha256:/, "")}/`;
 
-/** 平台文件（`_crm/*`）：每次烘焙重新写，源包里不允许有（L0 直接拒） */
+/** 平台文件（`_crm/*`）：每次烘焙重新写，模板里不允许有（L0 直接拒） */
 export function platformFiles(apiBase: string): Array<[string, string, string]> {
   return [
     [
@@ -71,8 +71,8 @@ async function digestOf(entries: Entry[]): Promise<string> {
 export interface BakeInput {
   /** 站点调 CRM 的地址：写进 `/_crm/config.js`，跟着租户的站点域名走 */
   apiBase: string;
-  /** 源包 sha（`tpl/<sha>/`）；等于种子 sha 时用代码里的种子 */
-  sourceSha: string;
+  /** 模板 sha（`tpl/<sha>/`）；等于默认模板 sha 时用代码里的默认模板 */
+  templateSha: string;
   /** 站名为空时的兜底（一般是 CRM 自己的品牌名） */
   brandFallback?: string;
 }
@@ -89,7 +89,7 @@ export type BakeResult =
       /**
        * **S2**：设了值、但这份模板没用到（也看不出通过派生值用到）的路径。
        *
-       * 判据只有一条：`site_settings.values` 里非空的路径，源包里既没有 `{{它}}`
+       * 判据只有一条：`site_settings.values` 里非空的路径，模板里既没有 `{{它}}`
        * 也没有 `data-repeat` / `data-if` 用它 —— 那就是"改了也不会变"。
        * 派生值算消费：`{{site.footer}}` 用到了站名与法务主体。
        */
@@ -105,7 +105,7 @@ const fail = (code: string, message: string, issues?: string[]): BakeResult => (
 });
 
 /**
- * 烘焙一份源包。**只写 `art/`，不动指针、不记账** —— 谁调它谁负责切指针。
+ * 烘焙一份模板。**只写 `art/`，不动指针、不记账** —— 谁调它谁负责切指针。
  */
 export async function bakeSite(
   env: Env,
@@ -123,21 +123,21 @@ export async function bakeSite(
     return fail("api_base_missing", "不知道该告诉站点去哪个地址调 CRM（apiBase 缺失或格式不对）");
   }
 
-  // ── 1) 源包：种子在代码里，租户源包在 R2（内容寻址）───────────────
-  const seed = await seedSha();
-  const sourceIsSeed = !input.sourceSha || input.sourceSha === seed;
-  const sha = sourceIsSeed ? seed : input.sourceSha;
-  const raw = sourceIsSeed
-    ? seedFiles().map((f) => ({
+  // ── 1) 模板：默认模板在代码里，租户模板在 R2（内容寻址）───────────────
+  const defaultSha = await defaultTemplateSha();
+  const templateIsDefault = !input.templateSha || input.templateSha === defaultSha;
+  const sha = templateIsDefault ? defaultSha : input.templateSha;
+  const raw = templateIsDefault
+    ? defaultTemplateFiles().map((f) => ({
         path: f.path,
         body:
           typeof f.body === "string"
             ? (new TextEncoder().encode(f.body).buffer as ArrayBuffer)
             : (f.body.buffer.slice(0) as ArrayBuffer),
       }))
-    : await readSource(env, sha);
+    : await readTemplate(env, sha);
   if (raw.length === 0) {
-    return fail("source_missing", `找不到源包 \`${sha}\`：内容存储被清过，或者 sha 写错了`);
+    return fail("template_missing", `找不到模板 \`${sha}\`：内容存储被清过，或者 sha 写错了`);
   }
 
   // ── 2) L0：服务端最后一道（studio 可以被绕过）─────────────────────
@@ -164,7 +164,7 @@ export async function bakeSite(
     const r = renderTemplate(text, scope);
     if (r.missing.length > 0) {
       return fail("template_token_unknown", `模板里有未定义的占位符：${r.missing.join("、")}`, [
-        "对照 GET /api/site/meta 的 capabilities 补齐数据，或从源包里删掉这段",
+        "对照 GET /api/site/meta 的 capabilities 补齐数据，或从模板里删掉这段",
       ]);
     }
     /**
@@ -206,8 +206,8 @@ export async function bakeSite(
         contentType: type,
         ...(platform ? { cacheControl: "public, max-age=300" } : {}),
       },
-      // 血缘：这堆字节是从哪份源包烘出来的（排障时不用翻数据库）
-      customMetadata: platform ? { platform: "1" } : { source_sha: sha },
+      // 血缘：这堆字节是从哪份模板烘出来的（排障时不用翻数据库）
+      customMetadata: platform ? { platform: "1" } : { template_sha: sha },
     });
     bytes += typeof body === "string" ? body.length : body.byteLength;
   }
@@ -249,7 +249,7 @@ export function injectZaraz(html: string, on: boolean): string {
   return ZARAZ_TAG + "\n" + html;
 }
 
-/** 源包里出现过的数据路径（`{{x}}`、`data-repeat`、`data-if`）。只看文本文件 */
+/** 模板里出现过的数据路径（`{{x}}`、`data-repeat`、`data-if`）。只看文本文件 */
 function referencedPaths(files: { path: string; body: BakeBody }[]): Set<string> {
   const out = new Set<string>();
   const token = /\{\{\s*([a-zA-Z0-9_.]+)\s*\}\}/g;

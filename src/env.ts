@@ -18,7 +18,7 @@ export interface Env {
   SITES_ROOT?: string;
   /**
    * 站点存储（R2）。三个前缀：
-   *   `tpl/<sha>/`          租户源包（内容寻址）
+   *   `tpl/<sha>/`          租户模板（内容寻址）
    *   `art/<artifact_sha>/` 产物（内容寻址，site-serve 只读这里）
    *   `staging/<租户>/<批次>/` 发布前的字节暂存（用完即清）
    * 与 `workers/site`（site-serve）严格一致。未绑定时站点功能整体不可用
@@ -53,8 +53,8 @@ export interface Env {
    * 两个 studio 的对外地址（**服务端配置**，从不接受请求方传入 —— 否则是开放重定向）。
    * 票据 URL 形如 `<origin>/#t=<ticket>`。
    *
-   * `STUDIO_SITE_URL` 是**站点功能的前提**：发布需要一份租户源包，而源包只能由
-   * 设计器交付（种子不发布，见契约 `site-studio.md` Contract 19）。自部署也一样
+   * `STUDIO_SITE_URL` 是**站点功能的前提**：发布需要一份租户模板，而模板只能由
+   * 设计器交给 CRM（默认模板不直接发布，见契约 `site-studio.md` Contract 19）。自部署也一样
    * —— studio 不区分部署模式。不配 ⇒ `studio_not_configured`，站点没有上线路径。
    */
   STUDIO_SITE_URL?: string;

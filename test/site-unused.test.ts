@@ -13,7 +13,7 @@ import { describe, expect, it } from "vitest";
 import { unusedOf } from "../src/site/bake";
 import { renderTemplate } from "../src/site/render.mjs";
 import { SETTING_FIELDS, buildScope } from "../src/site/settings";
-import { seedFiles } from "../src/site/source";
+import { defaultTemplateFiles } from "../src/site/template-store";
 
 const page = (body: string) => [{ path: "index.html", body }];
 
@@ -72,23 +72,23 @@ describe("unusedOf", () => {
   });
 });
 
-describe("种子模板：U3 之后每个设置都接上了", () => {
+describe("默认模板：U3 之后每个设置都接上了", () => {
   it("12 个字段全部有引用（否则就是「设了值改了看不见」）", () => {
-    const unused = unusedOf(seedFiles(), allValues());
+    const unused = unusedOf(defaultTemplateFiles(), allValues());
     expect(unused).toEqual([]);
   });
 });
 
 /**
- * 种子的**可见性**：设置改了，产物里真的变了。
+ * 默认模板的**可见性**：设置改了，产物里真的变了。
  *
- * 这条盯的是 U3 的目的 —— `contract: 8` 加了首屏与五个颜色令牌，如果种子还写着
+ * 这条盯的是 U3 的目的 —— `contract: 8` 加了首屏与五个颜色令牌，如果默认模板还写着
  * 硬编码文案与色值，租户填了也看不见（"改了设置没变"是最伤信任的一种失败）。
  */
-describe("种子产物：设置真的写进去了", () => {
+describe("默认模板产物：设置真的写进去了", () => {
   const texts = (): Record<string, string> =>
     Object.fromEntries(
-      seedFiles()
+      defaultTemplateFiles()
         .filter((f) => typeof f.body === "string")
         .map((f) => [f.path, f.body as string]),
     );
