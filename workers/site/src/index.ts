@@ -219,20 +219,11 @@ interface Pointer {
 function activePointer(env: SiteEnv, tenant: string): Promise<Pointer | null> {
   return remembered<Pointer | null>(`active:${tenant}`, ACTIVE_TTL, async () => {
     try {
-      // 旧指针迁移用：改名这一版之前写的是 artifactSha；新发布写 outputSha。
-      const raw = (await env.HOSTS.get(`site:${tenant}:active`, "json")) as
-        | (Partial<Pointer> & { artifactSha?: unknown })
-        | null;
-      const outputSha =
-        typeof raw?.outputSha === "string"
-          ? raw.outputSha
-          : typeof raw?.artifactSha === "string"
-            ? raw.artifactSha
-            : "";
-      if (!raw || !outputSha) return null;
+      const raw = (await env.HOSTS.get(`site:${tenant}:active`, "json")) as Partial<Pointer> | null;
+      if (!raw || typeof raw.outputSha !== "string" || !raw.outputSha) return null;
       return {
         releaseSeq: typeof raw.releaseSeq === "number" ? raw.releaseSeq : null,
-        outputSha,
+        outputSha: raw.outputSha,
       };
     } catch {
       return null;

@@ -63,16 +63,6 @@ describe('site-serve 读的是内容寻址的输出', () => {
     expect(res.headers.get('x-site-output')).toBe('sha256:abc123');
   });
 
-  it('旧 KV 指针（artifactSha）在改名迁移期仍能服务', async () => {
-    const host = 'legacy.example.com';
-    const bucket = r2();
-    const env = { HOSTS: kv({ releaseSeq: 1, artifactSha: 'sha256:legacy' }, host, '6'), SITES: bucket };
-    const res = await site.fetch(request(host, '/'), env as never);
-
-    expect(res.status).toBe(200);
-    expect(bucket.reads).toContain('get art/legacy/index.html');
-  });
-
   it('设置改了重新渲染 ⇒ 还是同一个设计版本，但读的是新目录', async () => {
     const host = 'b.example.com';
     const bucket = r2();

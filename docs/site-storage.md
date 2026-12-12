@@ -74,6 +74,9 @@ site:<tenant>:active   { release_seq, output_sha,         写：本仓发布 / �
   最后拼 R2 key `art/<output_sha>/<路径>`（`release_seq` 只用于展示与排障）。
 - **为什么是两个字段**：`release_seq` 回答"线上是哪一次发布"，`output_sha` 回答
   "线上跑的是哪份字节"。换主色只换后者（不占版本号）；回滚发布只换前者 + 重渲染。
+- **旧值不读**：`artifactSha` / `bakedAt`（输出侧改名之前写下的）不再兼容；上线时把
+  `site:<tenant>:active` 重写成 `outputSha` / `renderedAt`（`outputSha` 取旧值、`renderedAt`
+  取旧 `bakedAt`），或让租户重新发布一次。改名前后的 `output_sha` 算法相同，重写不用重渲染。
 - **键前缀即所有权**：本仓只写 `site:*`，绝不写 `host:*`（那是 cf-api 的）。
 - 指针缓存 5 秒 ⇒ 发布后最多 5 秒生效。
 

@@ -113,29 +113,15 @@ export interface SitePointer {
 /** 指针 key：`site-serve` 读的就是它 */
 export const activeKey = (tenantId: string): string => `site:${tenantId}:active`;
 
-/**
- * 读指针；没发布过就是 `null`。
- *
- * 旧 KV 里是 `artifactSha` / `bakedAt`（输出侧改名之前写下的）：这里**双读**，
- * 让线上站点在改名这一版继续能服务。新发布会写 `outputSha` / `renderedAt`；
- * 所有测试租户重新发布后，`artifactSha` / `bakedAt` 两个兼容分支就可以删。
- */
+/** 读指针；没发布过就是 `null`。 */
 export async function readPointer(env: Env, tenantId: string): Promise<SitePointer | null> {
   if (!env.HOSTS) return null;
-  const raw = (await env.HOSTS.get(activeKey(tenantId), "json")) as
-    | (Partial<SitePointer> & { artifactSha?: unknown; bakedAt?: unknown })
-    | null;
-  const outputSha =
-    typeof raw?.outputSha === "string"
-      ? raw.outputSha
-      : typeof raw?.artifactSha === "string"
-        ? raw.artifactSha
-        : "";
-  if (!raw || !outputSha) return null;
+  const raw = (await env.HOSTS.get(activeKey(tenantId), "json")) as Partial<SitePointer> | null;
+  if (!raw || !raw.outputSha) return null;
   return {
     releaseSeq: typeof raw.releaseSeq === "number" ? raw.releaseSeq : null,
-    outputSha,
-    renderedAt: String(raw.renderedAt ?? raw.bakedAt ?? ""),
+    outputSha: raw.outputSha,
+    renderedAt: String(raw.renderedAt ?? ""),
     settingsRev: Number(raw.settingsRev ?? 0),
   };
 }
