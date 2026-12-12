@@ -142,16 +142,16 @@ export interface AuditEntry {
 export interface SiteRelease {
   seq: number;
   template_sha: string;
-  artifact_sha: string;
+  output_sha: string;
   files: number;
   bytes: number;
   created_at: string;
 }
 
-/** 线上正在跑的产物 + 它是什么时候、用哪版设置烘出来的 */
+/** 线上正在跑的输出 + 它是什么时候、用哪版设置烘出来的 */
 export interface SiteLive {
-  artifactSha: string;
-  bakedAt: string;
+  outputSha: string;
+  renderedAt: string;
   settingsRev: number;
 }
 
@@ -160,7 +160,7 @@ export interface SiteStateView {
   /** 模板从哪来：`release:v7` = 线上那一版；`default` = 还没在设计器里发布过 */
   templateFrom: string;
   /**
-   * 线上正在服务的**产物**（`art/<sha>/`）。设计与产物是两件事：保存设置只换产物、
+   * 线上正在服务的**输出**（`art/<sha>/`）。设计与输出是两件事：保存设置只换输出、
    * 不换版本号（契约 `site-studio.md` §0.1.3）。
    */
   live?: SiteLive | null;
@@ -173,9 +173,9 @@ export interface SitePublishResult {
   version: number;
   files: number;
   bytes: number;
-  /** 这次发布的模板 / 渲染后的产物 / 发布时的默认模板 */
+  /** 这次发布的模板 / 渲染后的输出 / 发布时的默认模板 */
   templateSha: string;
-  artifactSha: string;
+  outputSha: string;
   defaultTemplateSha: string;
   /** 同内容重复发布 ⇒ true（返回的是已有版本） */
   idempotent: boolean;
@@ -341,7 +341,7 @@ export const api = {
   loginEmailVerify: (email: string, code: string) =>
     call<{ ok?: true; totp_required?: boolean }>("POST", "/login/email/verify", { email, code }),
   logout: () => call<{ ok: true }>("POST", "/logout"),
-  /** 站点：状态 / 发布 / 回滚（产物在 R2，指针在 KV，见 contracts/site-studio.md §6） */
+  /** 站点：状态 / 发布 / 回滚（输出在 R2，指针在 KV，见 contracts/site-studio.md §6） */
   site: () => call<SiteStateView>("GET", "/site"),
   sitePublish: () => call<SitePublishResult>("POST", "/site/publish", {}),
   /**
@@ -392,7 +392,7 @@ export const api = {
     call<
       { ok: true } & SiteSettingsView & {
           live?: SiteLive | null;
-          bake_error?: { code: string; message: string; issues?: string[] };
+          render_error?: { code: string; message: string; issues?: string[] };
           /** S2：设了值但这版模板没用到（改了不会生效） */
           unused_settings?: string[];
         }

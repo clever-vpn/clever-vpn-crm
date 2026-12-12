@@ -19,7 +19,7 @@ export interface Env {
   /**
    * 站点存储（R2）。三个前缀：
    *   `tpl/<sha>/`          租户模板（内容寻址）
-   *   `art/<artifact_sha>/` 产物（内容寻址，site-serve 只读这里）
+   *   `art/<output_sha>/` 输出（内容寻址，site-serve 只读这里）
    *   `staging/<租户>/<批次>/` 发布前的字节暂存（用完即清）
    * 与 `workers/site`（site-serve）严格一致。未绑定时站点功能整体不可用
    * （发布返回 `r2_not_configured`），其余功能不受影响。
@@ -76,7 +76,7 @@ export interface Env {
   /** 官网地址（独立静态站）。配了以后访问 CRM 根路径会 302 过去 */
   SITE_URL?: string;
   /**
-   * 发布站点时写进产物 `config.js` 的 CRM 基址。留空 = 用发布者访问的那个 origin。
+   * 发布站点时写进输出 `config.js` 的 CRM 基址。留空 = 用发布者访问的那个 origin。
    * 只有"后台同时挂多个域名、但站点必须固定打某一个"时才需要显式配。
    */
   SITE_API_BASE?: string;

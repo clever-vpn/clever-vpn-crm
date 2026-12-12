@@ -39,7 +39,7 @@ export function inlineScripts(content: string): string[] {
 }
 
 /**
- * 内联 `data:` 的上限。超过它就等于把图片塞进 HTML：产物体积、缓存、审核都遭殃，
+ * 内联 `data:` 的上限。超过它就等于把图片塞进 HTML：输出体积、缓存、审核都遭殃，
  * 而且租户以为"我传了图"，实际没有一张可复用的素材。
  */
 const DATA_URI_MAX = 2 * 1024;
@@ -86,7 +86,7 @@ export function runL0(
   /**
    * 2.2 内联 `data:` 大于 2 KB（契约 §5 第 4 条）。
    *
-   * 常见的错法：设计师把一张 200 KB 的 PNG 转成 base64 粘进 src。产物能跑，但
+   * 常见的错法：设计师把一张 200 KB 的 PNG 转成 base64 粘进 src。输出能跑，但
    * 这张图既不能复用也不能被 AI 看见，还会把 HTML 撑大。
    */
   for (const [path, content] of Object.entries(files)) {
@@ -115,7 +115,7 @@ export function runL0(
       });
     }
 
-    // 3. 平台注入区不得出现在产物里
+    // 3. 平台注入区不得出现在输出里
     if (normalizePath(path).ok === false && path.startsWith('_crm/')) {
       issues.push({ code: 'reserved_path', severity: 'hard', message: `${path}：_crm/ 由平台注入`, file: path });
     }
@@ -137,7 +137,7 @@ export function runL0(
      *
      * 这里以前写的是"CSP 会把它拦掉"——实测线上与预览都**没有** CSP 头，所以那句话
      * 说的是"将来"而不是"现在"。真实理由：内联代码不可缓存、不可审计，而且我们一旦
-     * 给产物加 CSP（安全基线），它会**静默失效**，届时全站返工。
+     * 给输出加 CSP（安全基线），它会**静默失效**，届时全站返工。
      */
     const inline = inlineScripts(content);
     if (inline.length > 0) {

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 describe("Zaraz 加载器（渲染时注入）", () => {
   it("开着才插，且只插一次", async () => {
-    const { injectZaraz } = await import("../src/site/bake");
+    const { injectZaraz } = await import("../src/site/render-site");
     const html = "<!doctype html><html><head><title>t</title></head><body>x</body></html>";
     const on = injectZaraz(html, true);
     expect(on).toContain('<script src="/cdn-cgi/zaraz/i.js" referrerpolicy="origin"></script>');
@@ -15,13 +15,13 @@ describe("Zaraz 加载器（渲染时注入）", () => {
   });
 
   it("没有 </head> 也不炸（兜底插在 <head> 后）", async () => {
-    const { injectZaraz } = await import("../src/site/bake");
+    const { injectZaraz } = await import("../src/site/render-site");
     expect(injectZaraz("<html><head><title>t</title>", true)).toContain("zaraz");
   });
 
   it("缺省是关：只有显式 \"1\" 才插", async () => {
-    const { injectZaraz } = await import("../src/site/bake");
-    // bakeSite 里的判定是 `flat[path] === "1"`；这里钉住语义：未设置/0 → 不插
+    const { injectZaraz } = await import("../src/site/render-site");
+    // renderSite 里的判定是 `flat[path] === "1"`；这里钉住语义：未设置/0 → 不插
     const on = (v: string | undefined): boolean => v === "1";
     expect(on(undefined)).toBe(false);
     expect(on("0")).toBe(false);
@@ -32,7 +32,7 @@ describe("Zaraz 加载器（渲染时注入）", () => {
   });
 
   it("internal 设置不算未使用（它本来就不该出现在页面里）", async () => {
-    const { unusedOf } = await import("../src/site/bake");
+    const { unusedOf } = await import("../src/site/render-site");
     const files = [{ path: "index.html", body: "<p>{{site.name}}</p>" }];
     const out = unusedOf(files, { "site.name": "x", "site.integrations.zaraz": "1" });
     expect(out).toEqual([]);

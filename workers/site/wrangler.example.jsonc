@@ -1,5 +1,5 @@
 {
-  // site-serve：客户站点的出口。零 D1，只读 KV 指针 + R2 产物。
+  // site-serve：客户站点的出口。零 D1，只读 KV 指针 + R2 输出。
   // 契约：clever-vpn-docs/docs/contracts/cf-api-hosting.md
   //
   // 自部署与 SaaS 跑的是同一份代码；差别只在"谁把这两个绑定填上"。

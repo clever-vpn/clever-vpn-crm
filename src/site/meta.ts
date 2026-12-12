@@ -18,7 +18,7 @@
  * | `sdk_version` | `window.SiteCrm` 版本 | 预览/线上对账 |
  * | `capabilities` | 字段路径 + kind + 上限 + 标签 + 提示 | studio 的规则注入、两个设置表单 |
  * | `palettes` | 成套配色建议（**不落库**） | 表单"一键填五个色" |
- * | `limits` | 体积上限（**唯一口径 = 整版字节**） | studio 的闸门 / 上传、CRM 的模板与产物校验 |
+ * | `limits` | 体积上限（**唯一口径 = 整版字节**） | studio 的闸门 / 上传、CRM 的模板与输出校验 |
  *
  * **故意不含**：套餐、订阅、订单、登录态（`plans` / `orders` / `subscription` / `me`）。
  * 那是运行期数据，只能经 `window.SiteCrm` 取，不能变成可填字段 —— 否则谁都能
@@ -51,7 +51,7 @@ import {
 export const SITE_CONTRACT = 8;
 
 /** studio⇄CRM HTTP API 的版本；与 `contract`（数据字段契约）分开。 */
-export const SITE_API_VERSION = 2;
+export const SITE_API_VERSION = 3;
 
 export type CapabilityKind =
   | "text"
@@ -195,7 +195,7 @@ const PLATFORM_LABEL: Record<string, string> = {
 };
 
 /**
- * 集合（烘焙进产物的一小张表）：下载入口。
+ * 集合（渲染进输出的一小张表）：下载入口。
  *
  * **路径是 `site.download.<平台>`，不是 `downloads`。** 数据库里叫 `downloads`，但
  * `buildScope()` 会按平台分组 —— 模板真正能引用的是渲染作用域里的那个形状。
@@ -298,7 +298,7 @@ export interface SiteMeta {
   /**
    * 体积上限：**唯一口径 = 整版字节**（文本 + 素材）。
    *
-   * 放在这里而不是各自写常量：studio 的闸门/上传与 CRM 的模板/产物校验必须同一个数，
+   * 放在这里而不是各自写常量：studio 的闸门/上传与 CRM 的模板/输出校验必须同一个数，
    * 分开写就是几份会漂移的常量（标准 `site-template.md` §9）。
    */
   limits: typeof SITE_LIMITS;

@@ -614,7 +614,7 @@ async function route(request: Request, env: Env, path: string, method: string): 
 
   if (method === "GET" && path === "/me") {
     if (!customer) return err(401, "unauthorized");
-    // ⚠️ 兼容位（@deprecated）：线上站点产物里的旧 SDK（1.2.0）`me()` 只打 `/me`
+    // ⚠️ 兼容位（@deprecated）：线上站点输出里的旧 SDK（1.2.0）`me()` 只打 `/me`
     // 并直接读 `me.subscription`；新版 SDK 2.0.0 自己组合 `/me`+`/subscription`，
     // 会忽略这个字段。**所有站点重发一次后删**（判据：`/_crm/sdk.js` 是 2.0.0）。
     const { code: _code, ...subscription } = subscriptionView(

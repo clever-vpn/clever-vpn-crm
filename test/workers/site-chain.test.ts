@@ -19,7 +19,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { env as testEnv } from "./apply-migrations";
 import { ENGINE_ID } from "../../src/site/engine.generated";
 import { SITE_CONTRACT } from "../../src/site/meta";
-import { artifactShaOf } from "../../src/site/template-ingest";
+import { outputShaOf } from "../../src/site/template-ingest";
 import { buildScope, readSiteSettings } from "../../src/site/settings";
 import { handleStudioTicket } from "../../src/site/studio-ticket";
 import type { Env } from "../../src/env";
@@ -238,7 +238,7 @@ describe("设置可写（设计器 → CRM）", () => {
  * 一堆：悬空指针、在用不许删、重置要还原。现在只有两条要证明的事：
  *
  *   1. 字节能按路径暂存（`PUT /api/site/staging`），发布时只带 `{path, staged:true}`；
- *   2. 产物里**还是那个路径**（不改名），所以"路径就是 URL"。
+ *   2. 输出里**还是那个路径**（不改名），所以"路径就是 URL"。
  */
 describe("站点图片（路径 + 字节）", () => {
   const PNG = "\x89PNG\r\n\x1a\n" + "asset-bytes";
@@ -264,7 +264,7 @@ describe("站点图片（路径 + 字节）", () => {
     for (const o of listed.objects) await SITES.delete(o.key);
   });
 
-  it("暂存字节 → 发布 → 产物里就是那个路径（不改名）", async () => {
+  it("暂存字节 → 发布 → 输出里就是那个路径（不改名）", async () => {
     const token = await enter();
 
     const staged = await staging(token, "assets/logo.png", PNG);
@@ -272,7 +272,7 @@ describe("站点图片（路径 + 字节）", () => {
     expect(((await staged.json()) as { bytes: number }).bytes).toBe(new TextEncoder().encode(PNG).length);
 
     const settings = await readSiteSettings(envOf());
-    const artifact = await artifactShaOf(
+    const artifact = await outputShaOf(
       [{ path: "index.html", text: PAGE_WITH_IMG }],
       buildScope(settings, "我的站点"),
     );
@@ -298,7 +298,7 @@ describe("站点图片（路径 + 字节）", () => {
             engine: ENGINE_ID,
             contract: SITE_CONTRACT,
             signoff: { by: "tenant:0", at: new Date().toISOString() },
-            preview: { artifact_sha256: artifact.sha },
+            preview: { output_sha256: artifact.sha },
             files: [
               { path: "index.html", sha256: await hexOf(PAGE_WITH_IMG), bytes: new TextEncoder().encode(PAGE_WITH_IMG).length },
               { path: "assets/logo.png", sha256: await hexOf(PNG), bytes: new TextEncoder().encode(PNG).length },
@@ -312,13 +312,13 @@ describe("站点图片（路径 + 字节）", () => {
       }),
     );
     expect(res.status, await res.clone().text()).toBe(200);
-    const { seq, artifact_sha } = (await res.json()) as { seq: number; artifact_sha: string };
+    const { seq, output_sha } = (await res.json()) as { seq: number; output_sha: string };
 
-    // 产物按内容寻址：目录名是整版 sha（发布返回值给）
-    const art = `art/${artifact_sha.replace(/^sha256:/, "")}/`;
+    // 输出按内容寻址：目录名是整版 sha（发布返回值给）
+    const art = `art/${output_sha.replace(/^sha256:/, "")}/`;
     expect(seq).toBeGreaterThan(0);
 
-    // 产物里的路径与草稿一致：`assets/logo.png`，没有指纹后缀
+    // 输出里的路径与草稿一致：`assets/logo.png`，没有指纹后缀
     const obj = await SITES.get(`${art}assets/logo.png`);
     expect(obj).not.toBeNull();
     expect(new Uint8Array(await obj!.arrayBuffer()).byteLength).toBe(new TextEncoder().encode(PNG).length);

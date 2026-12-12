@@ -79,7 +79,7 @@ describe('site-serve：平台子域按 slug 解析', () => {
     // 指针也要有，才能真的吐页面
     (env.HOSTS as unknown as { get: (k: string) => unknown }).get = async (key: string) => {
       if (key === 'slug:acme') return { tenant_id: '7', status: 'active' };
-      if (key === 'site:7:active') return { releaseSeq: 1, artifactSha: 'sha256:abc' };
+      if (key === 'site:7:active') return { releaseSeq: 1, outputSha: 'sha256:abc' };
       return null;
     };
     const res = await site.fetch(request('acme.clever-link.win'), env as never);

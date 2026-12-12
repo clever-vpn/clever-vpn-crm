@@ -18,21 +18,23 @@ Status: `as-built`（本仓内部实现说明，**不是跨仓契约**）
 ```
 tpl/<template_sha>/…      模板的**内容寻址**存储（studio 发布时交上来）
   files/<包内路径>        模板里的静态文件（html/css/js/图片）
-art/<artifact_sha>/…      渲染产物，**内容寻址**（渲染后的全部文件 + 素材 + _crm/*）
+art/<output_sha>/…      渲染输出，**内容寻址**（渲染后的全部文件 + 素材 + _crm/*）
 ```
+
+> R2 前缀 `art/` 是历史键名（内容 = 输出 / output）；改名要迁所有对象，故保留。
 
 - **默认模板**是 `site-template/` 编译进 Worker 的 `src/site/default-template.generated.ts`
   （`npm run template:gen` / `template:check`），**不经过 R2**：它只在"这个租户还没有
   发布过模板"时被读一次。
 - **模板**由 `storeTemplate()` 写入 `tpl/<template_sha>/files/`。它是渲染的输入；
   草稿是它的一份工作副本，发布记录里的 `template_sha` 是它的快照。
-- **产物**由**烘焙**写入 `art/<artifact_sha>/`（内容寻址）：把模板整体渲染一遍再写，
-  写的时候做两件事（**只在烘焙时做，运行时不改**）：
-  - 写三个平台文件 `_crm/{config,sdk,return.html}`（`config.js` 里是本次烘焙的
+- **输出**由**渲染**写入 `art/<output_sha>/`（内容寻址）：把模板整体渲染一遍再写，
+  写的时候做两件事（**只在渲染时做，运行时不改**）：
+  - 写三个平台文件 `_crm/{config,sdk,return.html}`（`config.js` 里是本次渲染的
     `window.CRM_API_BASE`；模板里**没有** `_crm/`，出现了 L0 直接拒）
-  - 所有文本产物做 `{{site.*}}` 占位符替换（品牌设置，见下）
-- **产物不可变**：目录名就是整版内容的 sha，写完就不再改（同内容只占一份，不同内容
-  绝不同目录）。发布、保存设置、回滚**都只是重新烘焙 + 换指针**，没有"原地覆盖"。
+  - 所有文本输出做 `{{site.*}}` 占位符替换（品牌设置，见下）
+- **输出不可变**：目录名就是整版内容的 sha，写完就不再改（同内容只占一份，不同内容
+  绝不同目录）。发布、保存设置、回滚**都只是重新渲染 + 换指针**，没有"原地覆盖"。
 
 ### 1.1 `tpl/<template_sha>/`：模板（内容寻址，不是版本）
 
@@ -64,20 +66,20 @@ studio 发布时交上来的模板走这一层。**键不是版本号，而是�
 
 ```
 host:<hostname>        { tenant_id, slot, shard, status }   写：cf-api
-site:<tenant>:active   { release_seq, artifact_sha,         写：本仓发布 / 烘焙 / 回滚
-                         baked_at, settings_rev }
+site:<tenant>:active   { release_seq, output_sha,         写：本仓发布 / 渲染 / 回滚
+                         rendered_at, settings_rev }
 ```
 
-- `site-serve` 先读 `host:*` 拿到租户，再读 `site:*:active` 拿到 `artifact_sha`，
-  最后拼 R2 key `art/<artifact_sha>/<路径>`（`release_seq` 只用于展示与排障）。
-- **为什么是两个字段**：`release_seq` 回答"线上是哪一次发布"，`artifact_sha` 回答
-  "线上跑的是哪份字节"。换主色只换后者（不占版本号）；回滚发布只换前者 + 重烘焙。
+- `site-serve` 先读 `host:*` 拿到租户，再读 `site:*:active` 拿到 `output_sha`，
+  最后拼 R2 key `art/<output_sha>/<路径>`（`release_seq` 只用于展示与排障）。
+- **为什么是两个字段**：`release_seq` 回答"线上是哪一次发布"，`output_sha` 回答
+  "线上跑的是哪份字节"。换主色只换后者（不占版本号）；回滚发布只换前者 + 重渲染。
 - **键前缀即所有权**：本仓只写 `site:*`，绝不写 `host:*`（那是 cf-api 的）。
 - 指针缓存 5 秒 ⇒ 发布后最多 5 秒生效。
 
 ## 3. 版本号的权威在 D1，不在 KV
 
-`site_releases(tenant_id, seq, template_sha, artifact_sha, default_template_sha, files, bytes, idem_key, created_by, created_at)`，
+`site_releases(tenant_id, seq, template_sha, output_sha, default_template_sha, files, bytes, idem_key, created_by, created_at)`，
 `seq` 在租户内唯一（发布记录 append-only）。
 
 - `default_template_sha` 是**发布时部署的默认模板**的内容指纹（血缘戳，不是父指针）。
@@ -85,7 +87,7 @@ site:<tenant>:active   { release_seq, artifact_sha,         写：本仓发布 /
 - 回滚前校验"这个 `seq` 真实存在过"，防止指针指向从未发布的版本（那会 404 且难排查）
 - 保留策略未实现（契约 `site-studio.md` §9.3 定的是最近 30 版 + blob mark-and-sweep）
 
-## 4. 设置：烘焙进产物（保存即重烘焙）
+## 4. 设置：渲染进输出（保存即重渲染）
 
 `site_settings`（本仓 D1，**单行 JSON**）：`values`（键就是模板里写的路径）+
 `collections`（下载入口）+ `rev`（乐观锁）。字段清单只有一份，住
@@ -111,7 +113,7 @@ site:<tenant>:active   { release_seq, artifact_sha,         写：本仓发布 /
 空值不写进库，渲染时由 `buildScope()` 兜默认（`DEFAULT_COLORS`）—— 留空会让
 `--brand: ;` 变成非法 CSS，整份样式失效。
 
-产物里若残留**未定义**的 `{{site.xxx}}` ⇒ 发布直接失败（`template_token_unknown`），
+输出里若残留**未定义**的 `{{site.xxx}}` ⇒ 发布直接失败（`template_token_unknown`），
 不让它漏到线上。
 
 **体积上限**：唯一口径是**整版字节**（文本 + 素材）

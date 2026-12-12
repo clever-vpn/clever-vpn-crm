@@ -14,7 +14,7 @@ import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { env as testEnv } from "./apply-migrations";
 import { ENGINE_ID } from "../../src/site/engine.generated";
 import { SITE_CONTRACT } from "../../src/site/meta";
-import { artifactShaOf } from "../../src/site/template-ingest";
+import { outputShaOf } from "../../src/site/template-ingest";
 import { activeKey, readPointer } from "../../src/site/publish";
 import { buildScope, readSiteSettings } from "../../src/site/settings";
 import { issueSiteAccess } from "../../src/site/access";
@@ -72,7 +72,7 @@ async function publishViaStudio(page: string = PAGE): Promise<{ seq: number; pub
   (testEnv as unknown as Record<string, unknown>).APP_SECRET = "admin-site-test-key";
   const token = (await issueSiteAccess(testEnv as never, TENANT))!;
   const settings = await readSiteSettings(testEnv as never);
-  const artifact = await artifactShaOf([{ path: "index.html", text: page }], buildScope(settings, "我的站点"));
+  const artifact = await outputShaOf([{ path: "index.html", text: page }], buildScope(settings, "我的站点"));
   const res = await worker.default.fetch(
     new Request(`${BASE}/api/site/publish`, {
       method: "POST",
@@ -83,7 +83,7 @@ async function publishViaStudio(page: string = PAGE): Promise<{ seq: number; pub
           engine: ENGINE_ID,
           contract: SITE_CONTRACT,
           signoff: { by: "tenant:0", at: new Date().toISOString() },
-          preview: { artifact_sha256: artifact.sha },
+          preview: { output_sha256: artifact.sha },
           files: [
             { path: "index.html", sha256: await hex(page), bytes: new TextEncoder().encode(page).byteLength },
           ],
@@ -139,13 +139,13 @@ describe("后台站点状态", () => {
     const body = (await res.json()) as {
       active: number | null;
       templateFrom: string;
-      releases: { seq: number; template_sha: string; artifact_sha: string }[];
+      releases: { seq: number; template_sha: string; output_sha: string }[];
     };
     expect(body.active).toBe(1);
     expect(body.templateFrom).toBe("release:v1");
     expect(body.releases[0]!.seq).toBe(1);
     expect(body.releases[0]!.template_sha).toMatch(/^sha256:[0-9a-f]{64}$/);
-    expect(body.releases[0]!.artifact_sha).toMatch(/^sha256:[0-9a-f]{64}$/);
+    expect(body.releases[0]!.output_sha).toMatch(/^sha256:[0-9a-f]{64}$/);
 
     const row = await testEnv.DB.prepare("SELECT default_template_sha FROM site_releases WHERE seq = 1").first<{
       default_template_sha: string;
@@ -186,7 +186,7 @@ describe("后台发布", () => {
     expect(await readPointer(testEnv, TENANT)).not.toBeNull();
   });
 
-  it("从没发布过（只有默认模板）⇒ 拒绝，不写产物、不切指针", async () => {
+  it("从没发布过（只有默认模板）⇒ 拒绝，不写输出、不切指针", async () => {
     const res = await call("/api/admin/site/publish", { method: "POST", body: {} });
     expect(res.status).toBe(409);
     const body = (await res.json()) as { error: string; message: string };
@@ -200,11 +200,11 @@ describe("后台发布", () => {
     await publishViaStudio();
     const res = await call("/api/admin/site/publish", { method: "POST", body: {} });
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { version: number; templateSha: string; artifactSha: string };
+    const body = (await res.json()) as { version: number; templateSha: string; outputSha: string };
     expect(body.version).toBe(2);
 
-    // 产物按内容寻址：key 用这次发布返回的 artifactSha
-    const art = `art/${body.artifactSha.replace(/^sha256:/, "")}/`;
+    // 输出按内容寻址：key 用这次发布返回的 outputSha
+    const art = `art/${body.outputSha.replace(/^sha256:/, "")}/`;
     const html = await SITES.get(`${art}index.html`);
     expect(await html?.text()).toContain("工作室那一版");
   });
@@ -271,13 +271,13 @@ async function releaseCount(): Promise<number> {
 const artOf = (sha: string): string => `art/${sha.replace(/^sha256:/, "")}/`;
 
 /**
- * **烘焙 ≠ 发布**（Contract 16 / D3–D5）。
+ * **渲染 ≠ 发布**（Contract 16 / D3–D5）。
  *
  *   · 设置 = 租户事实：改了要立刻生效，但**不该占一个设计版本号**；
  *   · 回滚 = 设计回滚、身份不回滚：旧设计 + 现在的品牌。
  */
-describe("烘焙 ≠ 发布", () => {
-  it("发布后改设置 ⇒ 线上产物换掉，但版本表不新增行、设计版本不动", async () => {
+describe("渲染 ≠ 发布", () => {
+  it("发布后改设置 ⇒ 线上输出换掉，但版本表不新增行、设计版本不动", async () => {
     await publishViaStudio();
     const before = await readPointer(testEnv, TENANT);
     const countBefore = await releaseCount();
@@ -288,26 +288,26 @@ describe("烘焙 ≠ 发布", () => {
     });
     expect(res.status).toBe(200);
     const body = (await res.json()) as {
-      live: { artifactSha: string; settingsRev: number } | null;
-      bake_error?: { message: string };
+      live: { outputSha: string; settingsRev: number } | null;
+      render_error?: { message: string };
     };
-    expect(body.bake_error).toBeUndefined();
+    expect(body.render_error).toBeUndefined();
     expect(body.live).toMatchObject({ settingsRev: 1 });
-    expect(body.live!.artifactSha).not.toBe(before!.artifactSha);
+    expect(body.live!.outputSha).not.toBe(before!.outputSha);
 
     const after = await readPointer(testEnv, TENANT);
     expect(after).toMatchObject({ releaseSeq: 1, settingsRev: 1 });
-    expect(after!.artifactSha).toBe(body.live!.artifactSha);
+    expect(after!.outputSha).toBe(body.live!.outputSha);
 
     // 版本表一行没多
     expect(await releaseCount()).toBe(countBefore);
 
     // 线上那份字节里已经是新名字（site-serve 读的是同一个 art/<sha>/）
-    const html = await (await SITES.get(`${artOf(after!.artifactSha)}index.html`))?.text();
+    const html = await (await SITES.get(`${artOf(after!.outputSha)}index.html`))?.text();
     expect(html).toContain("新名字");
   });
 
-  it("还没发布过 ⇒ 保存设置不烘焙也不报错（第一次发布才产生 v1）", async () => {
+  it("还没发布过 ⇒ 保存设置不渲染也不报错（第一次发布才产生 v1）", async () => {
     const res = await call("/api/admin/site/settings", {
       method: "PUT",
       body: { values: { site: { name: "还没上线" } } },
@@ -322,7 +322,7 @@ describe("烘焙 ≠ 发布", () => {
     await publishViaStudio(pageOf("旧版设计")); // v1
     await publishViaStudio(pageOf("新版设计")); // v2
 
-    // 先把品牌名改掉（这会自动重烘焙 v2 的设计）
+    // 先把品牌名改掉（这会自动重渲染 v2 的设计）
     await call("/api/admin/site/settings", {
       method: "PUT",
       body: { values: { site: { name: "品牌名" } } },
@@ -337,7 +337,7 @@ describe("烘焙 ≠ 发布", () => {
     // 回滚也**不产生新版本**
     expect(await releaseCount()).toBe(2);
 
-    const html = await (await SITES.get(`${artOf(pointer!.artifactSha)}index.html`))?.text();
+    const html = await (await SITES.get(`${artOf(pointer!.outputSha)}index.html`))?.text();
     expect(html).toContain("旧版设计"); // 设计回去了
     expect(html).toContain("品牌名"); // 身份没回退
   });

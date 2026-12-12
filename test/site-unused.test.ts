@@ -1,8 +1,8 @@
 /**
- * S2：**设了值、但产物里没用到**。
+ * S2：**设了值、但输出里没用到**。
  *
  * 这条软项存在的理由：租户在后台改了一个值、保存成功、页面没变 —— 他不知道这是
- * "模板没接这个字段"，只会以为工具坏了。所以每次烘焙都把结论算出来给他看。
+ * "模板没接这个字段"，只会以为工具坏了。所以每次渲染都把结论算出来给他看。
  *
  * 两条容易错的边界，这里都钉住：
  *   · 派生值算消费（`{{site.footer}}` 用了站名与法务主体），不能把它们误报成未使用；
@@ -10,7 +10,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { unusedOf } from "../src/site/bake";
+import { unusedOf } from "../src/site/render-site";
 import { renderTemplate } from "../src/site/render.mjs";
 import { SETTING_FIELDS, buildScope } from "../src/site/settings";
 import { defaultTemplateFiles } from "../src/site/template-store";
@@ -80,12 +80,12 @@ describe("默认模板：U3 之后每个设置都接上了", () => {
 });
 
 /**
- * 默认模板的**可见性**：设置改了，产物里真的变了。
+ * 默认模板的**可见性**：设置改了，输出里真的变了。
  *
  * 这条盯的是 U3 的目的 —— `contract: 8` 加了首屏与五个颜色令牌，如果默认模板还写着
  * 硬编码文案与色值，租户填了也看不见（"改了设置没变"是最伤信任的一种失败）。
  */
-describe("默认模板产物：设置真的写进去了", () => {
+describe("默认模板输出：设置真的写进去了", () => {
   const texts = (): Record<string, string> =>
     Object.fromEntries(
       defaultTemplateFiles()

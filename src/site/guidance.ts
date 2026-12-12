@@ -15,7 +15,7 @@ export const GUIDANCE_MD = `# 平台规则（来自 CRM）
 - \`{{path}}\`：取值。文本与属性都能用；值会做 HTML 转义。
 - \`data-repeat="路径" data-as="名"\`：把元素当模板重复 N 次；条目里用 \`{{名.字段}}\`。
 - \`data-if="路径"\`：值为空（null / undefined / "" / []）时整个元素连缩进一起消失。
-- 指令之外的 \`{{...}}\` 不会留在产物里；取不到的路径会记为缺字段，发布会被拦。
+- 指令之外的 \`{{...}}\` 不会留在输出里；取不到的路径会记为缺字段，发布会被拦。
 - HTML 注释里的 \`{{...}}\` 是说明文字，不替换、也不判缺失。
 - 只能引用平台提供的字段路径；**不能新增字段、不能自己写数据文件**。
 
@@ -24,7 +24,7 @@ export const GUIDANCE_MD = `# 平台规则（来自 CRM）
 1. 每个 \`.html\` 都要有 \`<!doctype html>\`、\`<title>\`、\`<meta name="viewport" ...>\`。
 2. 跟 CRM 说话的页面要有 \`<script src="/_crm/config.js"></script>\` 和
    \`<script src="/_crm/sdk.js"></script>\`，并且排在页面自己的脚本之前。
-3. **不写内联 \`<script>\`**（JSON-LD 除外）：产物 CSP 会拦掉，线上静默不执行。
+3. **不写内联 \`<script>\`**（JSON-LD 除外）：输出 CSP 会拦掉，线上静默不执行。
 4. 不引用外域图片、字体、CDN；图片只用租户上传的 \`assets/\` 相对路径；
    不用 \`data:\` 内联大图（> 2 KB 会被拦）。
 5. 每一页都要有 \`<link rel="icon" ... href=".../assets/favicon.png">\`；

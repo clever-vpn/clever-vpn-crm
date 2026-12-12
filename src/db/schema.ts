@@ -1062,10 +1062,10 @@ export type PromotionCodeRow = typeof promotionCodes.$inferSelect;
  * **发布记录**（append-only，每次发布一行）。**版本号以这张表为准**，KV 里的指针只是
  * "现在服务哪一版"（契约 `site-studio.md` §0.1.3）。
  *
- * 一次发布 = 一份模板 + 用它渲染出来的产物。两张 sha 都记在这里，于是：
+ * 一次发布 = 一份模板 + 用它渲染出来的输出。两张 sha 都记在这里，于是：
  *
  *   · `template_sha` 回答"这一版的源文件是什么" —— DO 被清后据此重建工作区；
- *   · `artifact_sha` 回答"这一版渲染出来是什么" —— 与发布时的预览指纹对齐；
+ *   · `output_sha` 回答"这一版渲染出来是什么" —— 与发布时的预览指纹对齐；
  *   · `default_template_sha` 是血缘戳：这个站最初是从哪个默认模板长出来的（默认模板本身不版本化）。
  *
  * 为什么不用单行改指针：回滚需要知道"历史上有过哪些 n"，否则有人手滑指向一个从未
@@ -1081,8 +1081,8 @@ export const siteReleases = sqliteTable(
     seq: integer("seq").notNull(),
     /** 模板（内容寻址）：`sha256:<hex>`，存 `tpl/<hex>/files/` */
     template_sha: text("template_sha").notNull(),
-    /** 渲染后的产物指纹（契约 §5.1 的算法，两侧同一份） */
-    artifact_sha: text("artifact_sha").notNull(),
+    /** 渲染后的输出指纹（契约 §5.1 的算法，两侧同一份） */
+    output_sha: text("output_sha").notNull(),
     /** 血缘：建站时的默认模板内容指纹（默认模板不版本化，只有这一个戳） */
     default_template_sha: text("default_template_sha").notNull().default(""),
     files: integer("files").notNull(),
@@ -1123,7 +1123,7 @@ export const sitePointerLog = sqliteTable(
 );
 
 /**
- * 站点品牌设置（一行一个租户）。**发布时**把这些值烘焙进产物，运行时不再回填
+ * 站点品牌设置（一行一个租户）。**发布时**把这些值渲染进输出，运行时不再回填
  * （`clever-vpn-docs/docs/contracts/clients.md` §0.1）。
  *
  * 为什么单开一张表而不是塞进 settings 的 key-value：
@@ -1145,7 +1145,7 @@ export const siteSettings = sqliteTable("site_settings", {
    *
    * 与 `values` 分开的理由：设置是"一个路径一个值"，集合是"一个路径一张表"，
    * 校验规则与后台控件都不一样（键值对 vs 增删行）。但仍在**同一行**——
-   * 保存要原子（发布时两份一起烘焙），乐观锁也只该有一个号。
+   * 保存要原子（发布时两份一起渲染），乐观锁也只该有一个号。
    */
   collections: text("collections").notNull().default("{}"),
   /** 乐观锁：每次写 +1。CRM 后台与 studio 都能改，`PUT` 带 `if_rev`，不匹配返 409 */

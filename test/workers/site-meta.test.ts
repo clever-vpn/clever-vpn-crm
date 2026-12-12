@@ -46,7 +46,7 @@ describe("GET /api/site/meta", () => {
       "palettes",
       "sdk_version",
     ]);
-    expect(body.api_version).toBe(2);
+    expect(body.api_version).toBe(3);
     expect(body.guidance_id).toMatch(/^guidance:[0-9a-f]{8}$/);
     expect(body.check_id).toMatch(/^sha256:[0-9a-f]{16}$/);
     // 体积上限与配色建议是 Contract 15 加的：studio 的闸门读同一份

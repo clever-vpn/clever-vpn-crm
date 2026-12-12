@@ -1,5 +1,5 @@
 /**
- * 站点设置：**发布时烘焙进产物**，运行时不再回填。
+ * 站点设置：**发布时渲染进输出**，运行时不再回填。
  *
  * 规范：`clever-vpn-docs/docs/standards/site-template.md` §3
  * 契约：`clever-vpn-docs/docs/contracts/services/crm/site-studio.md` §4.2
@@ -324,7 +324,7 @@ export function validateValues(values: unknown): { code: string; message: string
  * 「设了值」的路径 → 文本值（空串不算设了）。
  *
  * 给 S2 用：判断"这个设置到底有没有被模板消费"必须从**设了值的路径**出发，
- * 而不是从 schema 出发 —— 没填的字段当然不会出现在产物里。
+ * 而不是从 schema 出发 —— 没填的字段当然不会出现在输出里。
  */
 export function setValues(values: SiteValues): Record<string, string> {
   const out: Record<string, string> = {};

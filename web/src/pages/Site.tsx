@@ -49,14 +49,14 @@ import {
  *   发布   → 主按钮是「打开设计器」（改内容的正路）；「发布站点」是次要动作
  *            （改完设置要重新发布时用）
  *   站点设置 → 由 CRM 的 capabilities 生成（`src/site/meta.ts` 那份清单），
- *            **保存不等于发布**：品牌值是发布时烘焙进静态文件的
+ *            **保存不等于发布**：品牌值是发布时渲染进静态文件的
  *
  * 三条刻意的取舍（评审时别改回去）：
  *
  *  1. **发布只有一个 primary 按钮**。回滚是版本表里的次要操作 —— 两个同权重按钮，
  *     零技术租户不知道该点哪个。
  *  2. **失败说人话**：闸门返回的 `issues[]` 逐条列出来，不把错误码丢给用户。
- *  3. **"保存"不等于"发布"**：品牌值是**发布时烘焙**进静态文件的，页面上必须写明
+ *  3. **"保存"不等于"发布"**：品牌值是**发布时渲染**进静态文件的，页面上必须写明
  *     "改完要重新发布"，否则租户会以为保存完就该变。
  */
 const fmtBytes = (n: number): string =>
@@ -288,9 +288,9 @@ export default function Site() {
           }`,
         );
       }
-      if (res.bake_error) {
-        // 设置存下了，但渲染不出来：线上仍是上一份产物。必须说清，不能报"成功"。
-        message.warning(`设置已保存，但线上没换：${res.bake_error.message}`);
+      if (res.render_error) {
+        // 设置存下了，但渲染不出来：线上仍是上一份输出。必须说清，不能报"成功"。
+        message.warning(`设置已保存，但线上没换：${res.render_error.message}`);
       } else if (res.live) {
         message.success(
           `已保存，几秒内自动生效（设置 rev ${res.live.settingsRev}，不产生新版本）`,
@@ -399,7 +399,7 @@ export default function Site() {
               style={{ marginTop: 12, marginBottom: 0 }}
             >
               {published
-                ? `设计发布于 ${fmtTime(published.created_at)}。改设置会自动重烘焙（只换产物，版本号不变）。`
+                ? `设计发布于 ${fmtTime(published.created_at)}。改设置会自动重渲染（只换输出，版本号不变）。`
                 : "还没有发布过：新站点要先在设计器里发布一版。"}
             </Typography.Paragraph>
           </Card>
@@ -471,16 +471,16 @@ export default function Site() {
                 ? `设计器发布的第 ${templateFrom.replace("release:v", "")} 版`
                 : "—"}
           </Descriptions.Item>
-          <Descriptions.Item label="线上产物">
+          <Descriptions.Item label="线上输出">
             {live
-              ? `烘焙于 ${fmtTime(live.bakedAt)} · 设置 rev ${live.settingsRev}`
-              : "还没有产物"}
+              ? `渲染于 ${fmtTime(live.renderedAt)} · 设置 rev ${live.settingsRev}`
+              : "还没有输出"}
           </Descriptions.Item>
           <Descriptions.Item label="生效时间">
             切指针后约 5 秒（site-serve 有 5 秒指针缓存）
           </Descriptions.Item>
           <Descriptions.Item label="发布失败会怎样">
-            什么都不变：产物没写完就不会切指针，线上仍是上一版。
+            什么都不变：输出没写完就不会切指针，线上仍是上一版。
           </Descriptions.Item>
         </Descriptions>
       </Card>
@@ -527,13 +527,13 @@ export default function Site() {
   const settingsTab = (
     <Card>
       {/*
-        设置是**租户事实**：保存即由 CRM 重烘焙，线上几秒内变，但**不产生版本号**。
-        这行状态说的是"线上现在跑的哪份产物"，不是"哪一版设计"。
+        设置是**租户事实**：保存即由 CRM 重渲染，线上几秒内变，但**不产生版本号**。
+        这行状态说的是"线上现在跑的哪份输出"，不是"哪一版设计"。
       */}
       {state?.live ? (
         <Typography.Paragraph type="secondary">
-          线上正在用 {fmtTime(state.live.bakedAt)} 烘焙的产物（设置 rev{" "}
-          {state.live.settingsRev}）。保存后会立刻重新烘焙一次，几秒内生效。
+          线上正在用 {fmtTime(state.live.renderedAt)} 渲染的输出（设置 rev{" "}
+          {state.live.settingsRev}）。保存后会立刻重新渲染一次，几秒内生效。
         </Typography.Paragraph>
       ) : (
         <Typography.Paragraph type="secondary">
@@ -724,7 +724,7 @@ export default function Site() {
             保存
           </Button>
           <Typography.Text type="secondary">
-            保存即自动重新烘焙，几秒内线上生效（不产生新版本）
+            保存即自动重新渲染，几秒内线上生效（不产生新版本）
           </Typography.Text>
         </Space>
       </Form>
