@@ -20,7 +20,8 @@ import { ENGINE_ID } from "./engine.generated";
 import { SITE_CONTRACT, siteCapabilities } from "./meta";
 import { renderTemplate } from "./render.mjs";
 import { ALLOWED_EXT } from "./render-site";
-import { buildScope, readSiteSettings } from "./settings";
+import { EMPTY_COLLECTIONS, STARTER_SETTINGS, buildScope } from "./settings";
+import type { DraftSettings } from "./settings";
 import { SITE_LIMITS } from "./limits";
 import { checkTemplatePath, storeTemplate } from "./template-store";
 import { CHECK_ID } from "./check.meta.generated";
@@ -151,6 +152,8 @@ export async function ingestTemplate(
   env: Env,
   tenantId: string,
   input: TemplateInput,
+  /** 这次发布用的设置（校验/渲染都按它）；HTTP 路由强制，内部调用缺省用起始设置 */
+  settings?: DraftSettings,
 ): Promise<TemplateIngestResult> {
   const manifest = input.manifest ?? null;
   if (!manifest || typeof manifest !== "object") {
@@ -259,8 +262,10 @@ export async function ingestTemplate(
   }
 
   // ── 4) 渲染：H1（未知路径）+ 预览与真实数据是否同一页（§5.1）──────────
-  const settings = await readSiteSettings(env);
-  const scope = buildScope(settings, "我的站点");
+  const scope = buildScope(
+    settings ?? { values: STARTER_SETTINGS, collections: EMPTY_COLLECTIONS },
+    "我的站点",
+  );
   /**
    * 平台检查：**与 studio `check_draft` 同一份实现**（`check.generated.mjs`）。
    * 发布是最后一道，所以 hard 项在这里也必须拦；`check_id` 用于排障对账。

@@ -1,0 +1,1 @@
+ALTER TABLE `site_releases` ADD `settings_sha` text DEFAULT '' NOT NULL;

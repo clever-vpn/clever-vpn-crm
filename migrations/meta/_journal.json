@@ -78,6 +78,20 @@
       "when": 1797043937057,
       "tag": "0010_output_vocab",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1797053499297,
+      "tag": "0011_crazy_fixer",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1797056213807,
+      "tag": "0012_abandoned_molten_man",
+      "breakpoints": true
     }
   ]
 }

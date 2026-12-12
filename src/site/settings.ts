@@ -1,8 +1,12 @@
 /**
- * 站点设置：**发布时渲染进输出**，运行时不再回填。
+ * 站点设置：**草稿数据 + 发布快照**，运行时不再回填。
+ *
+ * 模型（契约 `site-studio.md` §1）：站点 = 模板 + 设置；发布记录 = 模板快照 +
+ * 设置快照 + 输出。设置保存只改**草稿工作值**，发布时才把
+ * `{values, collections}` 写成内容寻址的 `cfg/<tenant>/<settings_sha>.json`，
+ * 与模板、输出一起进发布记录。线上永远等于当前发布记录的输出。
  *
  * 规范：`clever-vpn-docs/docs/standards/site-template.md` §3
- * 契约：`clever-vpn-docs/docs/contracts/services/crm/site-studio.md` §4.2
  *
  * **装"租户事实"**（契约 `site_contract: 8`）：站点名 / 法务主体 / 首屏标题与副标题 /
  * 一句话介绍 / 客服邮箱 / 主题与五个颜色令牌。判据见
@@ -16,15 +20,15 @@
  * 结构决策（顶部导航还是侧边栏、首屏排布）仍然不进这里：那是编辑期的事。
  *
  * 三条约定：
- *  1. **单行 JSON + `rev` 乐观锁**：`site_settings.values` 是唯一事实，`rev` 每写一次 +1。
- *     CRM 后台与 studio 都能改，`PUT` 带 `if_rev`，不匹配返 `409`。
- *  2. **键 = 模板里写的路径**：`site.hero.title` 就是 `{{site.hero.title}}` 里的那一段，
+ *  1. **键 = 模板里写的路径**：`site.hero.title` 就是 `{{site.hero.title}}` 里的那一段，
  *     不需要任何映射表（`SETTING_FIELDS` 与模板包的 `data.schema.json` 同构）。
- *  3. **空值 = 用默认值**：默认值只在 `buildScope()` 里兜，不写进数据库。
+ *  2. **空值 = 用默认值**：默认值只在 `buildScope()` 里兜，不写进快照。
+ *  3. **快照内容寻址**：同一份 `{values, collections}` 只存一份；`settings_sha`
+ *     用键排序的 canonical JSON 算，studio 只存 CRM 返回的 sha。
+ *
  */
 import type { Env } from "../env";
 
-export const SETTINGS_ROW_ID = 1;
 
 type Kind = "text" | "color" | "email" | "enum" | "asset" | "url";
 
@@ -124,6 +128,113 @@ export const STARTER_SETTINGS: SiteValues = {
 };
 
 /**
+ * 草稿 / 发布快照里的设置值。
+ *
+ * 与旧 `SiteSettings` 的区别：没有 `rev` / `updatedAt` —— 版本号只属于发布记录，
+ * 编辑中的设置是草稿状态，不在这里维护一个全局乐观锁。
+ */
+export interface DraftSettings {
+  values: SiteValues;
+  collections: SiteCollections;
+}
+
+/** 快照在 R2 的 key：`cfg/<tenant>/<settings_sha>.json`（内容寻址，按租户隔离） */
+export function settingsSnapshotKey(tenantId: string, sha: string): string {
+  const hex = sha.replace(/^sha256:/, "");
+  if (!/^[0-9a-f]{64}$/.test(hex)) throw new Error(`settings sha 不合法：${sha}`);
+  return `cfg/${encodeURIComponent(tenantId)}/${hex}.json`;
+}
+
+/**
+ * 键排序的 canonical JSON。
+ *
+ * 为什么不用 `JSON.stringify(values)`：对象键顺序会随表单/合并路径变，同一份设置
+ * 可能算出两个 sha，快照就不再"同内容只存一份"。
+ */
+export function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value !== null && typeof value === "object") {
+    const obj = value as Record<string, unknown>;
+    const body = Object.keys(obj)
+      .sort()
+      .filter((key) => obj[key] !== undefined)
+      .map((key) => `${JSON.stringify(key)}:${canonicalJson(obj[key])}`)
+      .join(",");
+    return `{${body}}`;
+  }
+  return JSON.stringify(value ?? null);
+}
+
+/** 设置快照的内容指纹（`sha256:<hex>`）；只覆盖 values + collections */
+export async function settingsShaOf(settings: DraftSettings): Promise<string> {
+  const text = canonicalJson({ values: settings.values, collections: settings.collections });
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  const hex = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  return `sha256:${hex}`;
+}
+
+/** 读一份设置快照；不存在 / 坏 JSON 都返回 null（调用方决定回退种子还是报错） */
+export async function readSettingsSnapshot(
+  env: Env,
+  tenantId: string,
+  sha: string,
+): Promise<DraftSettings | null> {
+  if (!env.SITES) return null;
+  let key: string;
+  try {
+    key = settingsSnapshotKey(tenantId, sha);
+  } catch {
+    return null;
+  }
+  const obj = await env.SITES.get(key);
+  if (!obj) return null;
+  try {
+    return asDraftSettings(await obj.json());
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 写一份设置快照并返回它的 sha。
+ *
+ * **内容寻址、只写不改**：同一份设置重复写是幂等的（字节相同）；不做乐观锁 ——
+ * 发布是串行的人类动作，设置保存只改草稿。
+ */
+export async function writeSettingsSnapshot(
+  env: Env,
+  tenantId: string,
+  settings: DraftSettings,
+  sha?: string,
+): Promise<string | null> {
+  if (!env.SITES) return null;
+  const digest = sha ?? (await settingsShaOf(settings));
+  const body = JSON.stringify(
+    { format: 1, values: settings.values, collections: settings.collections },
+    null,
+    2,
+  );
+  await env.SITES.put(settingsSnapshotKey(tenantId, digest), body, {
+    httpMetadata: { contentType: "application/json; charset=utf-8", cacheControl: "no-store" },
+    customMetadata: { kind: "site-settings", sha: digest },
+  });
+  return digest;
+}
+
+/** 把任意 JSON 收敛成 `DraftSettings`（坏形状当空，不让一个坏文件弄挂整站） */
+export function asDraftSettings(parsed: unknown): DraftSettings {
+  const obj = isObj(parsed) ? parsed : {};
+  const collections = isObj(obj.collections) ? obj.collections : {};
+  const downloads = Array.isArray(collections.downloads)
+    ? (collections.downloads as DownloadItem[])
+    : [];
+  return {
+    values: isObj(obj.values) ? obj.values : {},
+    collections: { downloads },
+  };
+}
+
+/**
  * 颜色令牌：**一套五个**，不是散装色值。
  *
  * `contract: 7` 只留 preset、其余中性色硬编码，那时给一个"底色"字段必然出现
@@ -199,18 +310,6 @@ export const EMPTY_COLLECTIONS: SiteCollections = { downloads: [] };
 /** 一条下载条目最多 20 个渠道：够用，且渲染出来还看得下去 */
 const MAX_DOWNLOADS = 20;
 const MAX_LABEL = 24;
-
-export interface SiteSettings {
-  /** 乐观锁版本号；`PUT` 时回传，冲突返 409 */
-  rev: number;
-  values: SiteValues;
-  collections: SiteCollections;
-  updatedAt: string | null;
-}
-
-export type SaveResult =
-  | { ok: true; settings: SiteSettings }
-  | { ok: false; code: string; message: string };
 
 const HEX = /^#[0-9a-fA-F]{6}$/;
 const EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
@@ -417,108 +516,35 @@ const trimLeaves = (v: unknown): unknown => {
   return typeof v === "string" ? v.trim() : v;
 };
 
-/** 读设置；没有这一行就返回空 values（默认值在 `buildScope` 里兜） */
-export async function readSiteSettings(env: Env): Promise<SiteSettings> {
-  // `values` 是 SQLite 保留字（INSERT ... VALUES），必须加反引号
-  const row = await env.DB.prepare(
-    "SELECT `values`, collections, rev, updated_at FROM site_settings WHERE id = ?",
-  )
-    .bind(SETTINGS_ROW_ID)
-    .first<{
-      values: string;
-      collections: string;
-      rev: number;
-      updated_at: string;
-    }>();
-
-  let values: SiteValues = {};
-  let collections: SiteCollections = EMPTY_COLLECTIONS;
-  try {
-    const parsed = JSON.parse(row?.values ?? "{}") as unknown;
-    if (isObj(parsed)) values = parsed;
-  } catch {
-    // 坏 JSON 当空处理：宁可回到默认值，也不要让发布失败
-  }
-  try {
-    const parsed = JSON.parse(row?.collections ?? "{}") as unknown;
-    const items = isObj(parsed) ? parsed.downloads : null;
-    if (Array.isArray(items)) {
-      collections = { downloads: items as DownloadItem[] };
-    }
-  } catch {
-    // 同上
-  }
-  // 没有设置行 = 新装环境：给它一套完整的起始品牌，而不是空字段
-  if (!row) {
-    return {
-      rev: 0,
-      values: STARTER_SETTINGS,
-      collections: EMPTY_COLLECTIONS,
-      updatedAt: null,
-    };
-  }
-  return {
-    rev: Number(row?.rev ?? 0),
-    values,
-    collections,
-    updatedAt: row?.updated_at ?? null,
-  };
-}
+export type NormalizeSettingsResult =
+  | { ok: true; settings: DraftSettings }
+  | { ok: false; code: string; message: string };
 
 /**
- * 写设置。**整份替换**（前端表单提交全量），带 `if_rev` 做乐观锁。
+ * 校验并归一一份**发布用的设置**（studio 草稿 / 快照）。
  *
- * 为什么不支持部分更新：设置是"一个站的一份描述"，半份 JSON 的语义比整份更难推理；
- * 而且表单本来就是全量的。
+ * 这是发布前唯一的那道校验：格式、长度、枚举、主色对比度、下载条目。
+ * 设置是草稿值：不在 CRM 维护全局乐观锁；冲突由 studio 的草稿状态与发布幂等处理。
  */
-export async function saveSiteSettings(
-  env: Env,
-  input: { ifRev?: number; values: unknown; collections?: unknown },
-): Promise<SaveResult> {
+export function normalizeDraftSettings(input: unknown): NormalizeSettingsResult {
+  if (!isObj(input)) {
+    return { ok: false, code: "bad_settings", message: "settings 必须是对象" };
+  }
   if (!isObj(input.values)) {
     return { ok: false, code: "bad_values", message: "values 必须是对象" };
   }
-  const current = await readSiteSettings(env);
-  if (typeof input.ifRev === "number" && input.ifRev !== current.rev) {
-    return {
-      ok: false,
-      code: "rev_conflict",
-      message: "设置已被别处修改，请刷新后重试",
-    };
-  }
-
   const values = trimLeaves(input.values) as SiteValues;
   const bad = validateValues(values);
   if (bad) return { ok: false, code: bad.code, message: bad.message };
 
-  // 集合：**没传就保持原样**（老客户端只发 settings 时不该把下载入口清空）
-  let collections = current.collections;
-  if (input.collections !== undefined) {
+  let collections: SiteCollections = { downloads: [] };
+  if (input.collections !== undefined && input.collections !== null) {
     const raw = isObj(input.collections) ? input.collections.downloads : input.collections;
     const norm = normalizeDownloads(raw);
     if (!norm.ok) return { ok: false, code: norm.code, message: norm.message };
     collections = { downloads: norm.items };
   }
-
-  const rev = current.rev + 1;
-  const now = new Date().toISOString();
-  await env.DB.prepare(
-    "INSERT INTO site_settings (id, `values`, collections, rev, updated_at) " +
-      "VALUES (?, ?, ?, ?, ?) " +
-      "ON CONFLICT(id) DO UPDATE SET " +
-      "`values` = excluded.`values`, collections = excluded.collections, " +
-      "rev = excluded.rev, updated_at = excluded.updated_at",
-  )
-    .bind(
-      SETTINGS_ROW_ID,
-      JSON.stringify(values),
-      JSON.stringify(collections),
-      rev,
-      now,
-    )
-    .run();
-
-  return { ok: true, settings: { rev, values, collections, updatedAt: now } };
+  return { ok: true, settings: { values, collections } };
 }
 
 /**

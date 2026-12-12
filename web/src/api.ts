@@ -142,17 +142,17 @@ export interface AuditEntry {
 export interface SiteRelease {
   seq: number;
   template_sha: string;
+  settings_sha: string;
   output_sha: string;
   files: number;
   bytes: number;
   created_at: string;
 }
 
-/** 线上正在跑的输出 + 它是什么时候、用哪版设置烘出来的 */
+/** 线上正在跑的输出 + 它是什么时候渲染的 */
 export interface SiteLive {
   outputSha: string;
   renderedAt: string;
-  settingsRev: number;
 }
 
 export interface SiteStateView {
@@ -168,19 +168,6 @@ export interface SiteStateView {
   releases: SiteRelease[];
 }
 
-export interface SitePublishResult {
-  ok: true;
-  version: number;
-  files: number;
-  bytes: number;
-  /** 这次发布的模板 / 渲染后的输出 / 发布时的默认模板 */
-  templateSha: string;
-  outputSha: string;
-  defaultTemplateSha: string;
-  /** 同内容重复发布 ⇒ true（返回的是已有版本） */
-  idempotent: boolean;
-}
-
 /**
  * 站点设置 = **单行 JSON**，键就是模板里写的路径（`site.name`）。
  *
@@ -188,43 +175,6 @@ export interface SitePublishResult {
  * （`capabilities`，标准 `site-template.md` §3）。手写一份镜像就是第二份清单 ——
  * 它和真清单不同步时，`typecheck` 照样过。
  */
-export type SiteValues = Record<string, unknown>;
-
-/** `/api/site/meta` 的一条能力（表单按它生成，见 `site-fields.ts`） */
-export type SiteCapability = import("./site-fields").SiteCapability;
-export type SitePalette = import("./site-fields").SitePalette;
-
-export interface SiteMeta {
-  contract: number;
-  engine: string;
-  sdk_version: string;
-  capabilities: SiteCapability[];
-  /** 成套配色建议：只给表单用，**不落库** */
-  palettes: SitePalette[];
-  /** 体积上限（整版字节）：studio 与 CRM 同一个口径 */
-  limits: { fileBytes: number; totalBytes: number; files: number };
-}
-
-/** 一条下载入口：platform / kind 是封闭集合（与后端校验一致） */
-export interface DownloadItem {
-  platform: string;
-  kind: string;
-  label: string;
-  url: string;
-}
-
-export interface SiteCollections {
-  downloads: DownloadItem[];
-}
-
-export interface SiteSettingsView {
-  /** 乐观锁；保存时回传，冲突返 409 */
-  rev: number;
-  values: SiteValues;
-  collections: SiteCollections;
-  updatedAt: string | null;
-}
-
 export type DomainKind = "site" | "crm";
 
 export type DomainStatus =
@@ -343,7 +293,6 @@ export const api = {
   logout: () => call<{ ok: true }>("POST", "/logout"),
   /** 站点：状态 / 发布 / 回滚（输出在 R2，指针在 KV，见 contracts/site-studio.md §6） */
   site: () => call<SiteStateView>("GET", "/site"),
-  sitePublish: () => call<SitePublishResult>("POST", "/site/publish", {}),
   /**
    * 换一张进设计器的票据（一次性，60 秒）。
    *
@@ -374,29 +323,6 @@ export const api = {
    */
   removeApp: (repo: string) =>
     call<{ ok: true; repo: string }>("DELETE", `/app?repo=${encodeURIComponent(repo)}`),
-  /**
-   * 数据契约（字段清单 / 配色建议 / 体积上限）。
-   *
-   * **不在 `/api/admin` 下**：它是公开端点，不带租户数据，所以走 `absolute`。
-   */
-  siteMeta: () => call<SiteMeta>("GET", "/api/site/meta", undefined, true),
-  /** `scope` 是**当前生效**的渲染作用域（颜色留空时是跟随主题的值） */
-  siteSettings: () =>
-    call<{ settings: SiteSettingsView; scope?: Record<string, unknown> }>("GET", "/site/settings"),
-  /** `collections` 不传就不动（只改设置时别把下载入口清空） */
-  saveSiteSettings: (input: {
-    if_rev?: number;
-    values: SiteValues;
-    collections?: SiteCollections;
-  }) =>
-    call<
-      { ok: true } & SiteSettingsView & {
-          live?: SiteLive | null;
-          render_error?: { code: string; message: string; issues?: string[] };
-          /** S2：设了值但这版模板没用到（改了不会生效） */
-          unused_settings?: string[];
-        }
-    >("PUT", "/site/settings", input),
   /** 自定义域名：列表只读 cf-api 的绑定 + CRM 本地检查状态 */
   domains: () => call<DomainsView>("GET", "/domains"),
   addDomain: (input: { hostname: string; kind: DomainKind }) =>

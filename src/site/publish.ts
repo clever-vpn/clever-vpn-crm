@@ -1,17 +1,18 @@
 /**
- * **发布**：把「一份模板 + 当前设置」渲染成输出，记一个版本号，**最后一步**切 KV 指针。
+ * **发布**：把「一份模板 + 一份设置」渲染成输出，记一个版本号，**最后一步**切 KV 指针。
  *
- * 契约 `site-studio.md` §0.1（Contract 16）：
+ * 契约 `site-studio.md` §1 / §5：
  *
- *   · **发布** = 模板发布：有签收、产生版本号（`site_releases` 一行）、切指针。
- *   · **渲染** = 用现在的设置把现在这份模板渲染一遍（`src/site/render-site.ts`），不记账。
+ *   · **发布记录** = 模板快照（`template_sha`）+ 设置快照（`settings_sha`）+ 输出
+ *     （`output_sha`），不可变；版本号只来自这里。
+ *   · **线上** = 当前发布记录的输出；指针只切 `releaseSeq` / `outputSha`。
+ *   · **回滚** = 把指针切回某一版的输出，**不重渲染**（快照字节已经在了）。
  *
- * 设置一改就要重渲染（`rerenderSite`），指针只换 `output_sha`，`release_seq` 不动
- * —— 换一个主色不该占一个发布版本号。回滚反过来：`release_seq` 指回旧模板，
- * 用**当前**设置重渲染（模板回滚、设置不回滚）。
+ * 设置不再是"全局事实"：它随草稿走，发布时快照到 `cfg/<tenant>/<sha>.json`。
+ * 所以"改设置"不再是线上动作，"发布"才是。
  *
  * 四条纪律：
- *  1. **渲染只发生在渲染时**：`site-serve` 只做「读指针 → 取 `art/<sha>/` 的文件」。
+ *  1. **渲染只发生在发布时**：`site-serve` 只做「读指针 → 取 `art/<sha>/` 的文件」。
  *  2. **顺序不可交换**：输出全量写完、发布记录插好，**最后**才切指针。任何一步失败，
  *     线上仍是上一版。
  *  3. **输出按内容寻址**：`art/<output_sha>/`，写进去就不再改 —— 于是"发布中途失败"
@@ -21,11 +22,16 @@
  *
  * 与 cf-api 的分工：域名/证书/KV 写穿归 cf-api；**站点输出与 active 指针归这里**。
  */
-import { renderSite } from "./render-site";
-import { readSiteSettings } from "./settings";
+import { artPrefix, renderSite } from "./render-site";
+import {
+  EMPTY_COLLECTIONS,
+  STARTER_SETTINGS,
+  normalizeDraftSettings,
+  writeSettingsSnapshot,
+} from "./settings";
 import { defaultTemplateSha } from "./template-store";
 
-import type { RenderResult } from "./render-site";
+import type { DraftSettings } from "./settings";
 import type { Env } from "../env";
 
 export interface PublishInput {
@@ -36,6 +42,8 @@ export interface PublishInput {
    * 从来没有过发布 = 用当前部署的默认模板。
    */
   templateSha?: string;
+  /** 这次发布用的设置（studio 草稿值）；HTTP 路由强制要求，内部调用缺省用起始设置 */
+  settings?: DraftSettings;
   /** 触发者（写进发布记录，便于"这版是谁发的"） */
   actor?: string | null;
   /** 谁发起的：`studio` / `crm`（只作审计） */
@@ -66,6 +74,8 @@ export interface PublishOk {
   bytes: number;
   /** 这次发布的模板 */
   templateSha: string;
+  /** 这次发布用的设置快照 */
+  settingsSha: string;
   /** 这版输出的地址（`art/<sha>/` 的那个 sha） */
   outputSha: string;
   /** S2：设了值但这份模板没用到（见 `render.ts` 的 `unusedOf`） */
@@ -94,20 +104,18 @@ const err = (code: string, message: string, issues?: string[]): PublishErr => ({
 });
 
 /**
- * 线上指针：**设计是哪一版 + 线上跑的是哪份输出**。
+ * 线上指针：**当前发布记录 + 它的输出**。
  *
- * 两个 sha 各管一件事，合起来才能"模板回滚、设置不回滚"：
- *   · `release_seq` → `site_releases.seq`（哪一次发布）
- *   · `output_sha` → `art/<sha>/`（哪份渲染结果，已经带上当时的设置）
+ *   · `releaseSeq` → `site_releases.seq`（哪一次发布 = 哪一份完整快照）
+ *   · `outputSha` → `art/<sha>/`（该快照渲染出的字节）
  *
- * `rendered_at` / `settings_rev` 是给后台显示「最后渲染 …，设置 rev N」用的 ——
- * 不建表（D5）：它们是这次渲染的事实，跟着指针走正好。
+ * 没有 `settingsRev`：设置已经是发布记录的一部分；线上字节永远等于当前记录的
+ * `output_sha`，不再需要第二个版本号来解释"线上到底是什么"。
  */
 export interface SitePointer {
   releaseSeq: number | null;
   outputSha: string;
   renderedAt: string;
-  settingsRev: number;
 }
 
 /** 指针 key：`site-serve` 读的就是它 */
@@ -122,7 +130,6 @@ export async function readPointer(env: Env, tenantId: string): Promise<SitePoint
     releaseSeq: typeof raw.releaseSeq === "number" ? raw.releaseSeq : null,
     outputSha: raw.outputSha,
     renderedAt: String(raw.renderedAt ?? ""),
-    settingsRev: Number(raw.settingsRev ?? 0),
   };
 }
 
@@ -135,6 +142,7 @@ async function writePointer(env: Env, tenantId: string, pointer: SitePointer): P
 interface ReleaseRow {
   seq: number;
   templateSha: string;
+  settingsSha: string;
   outputSha: string;
   defaultTemplateSha: string;
 }
@@ -142,15 +150,22 @@ interface ReleaseRow {
 /** 最近一次发布（没有就是 null） */
 export async function latestRelease(env: Env, tenantId: string): Promise<ReleaseRow | null> {
   const row = await env.DB.prepare(
-    `SELECT seq, template_sha, output_sha, default_template_sha FROM site_releases
+    `SELECT seq, template_sha, settings_sha, output_sha, default_template_sha FROM site_releases
       WHERE tenant_id = ? ORDER BY seq DESC LIMIT 1`,
   )
     .bind(tenantId)
-    .first<{ seq: number; template_sha: string; output_sha: string; default_template_sha: string }>();
+    .first<{
+      seq: number;
+      template_sha: string;
+      settings_sha: string;
+      output_sha: string;
+      default_template_sha: string;
+    }>();
   return row
     ? {
         seq: Number(row.seq),
         templateSha: row.template_sha,
+        settingsSha: String(row.settings_sha ?? ""),
         outputSha: row.output_sha,
         defaultTemplateSha: row.default_template_sha,
       }
@@ -160,15 +175,22 @@ export async function latestRelease(env: Env, tenantId: string): Promise<Release
 /** 某一版发布记录（回滚要用它的模板重渲染） */
 async function releaseOf(env: Env, tenantId: string, seq: number): Promise<ReleaseRow | null> {
   const row = await env.DB.prepare(
-    `SELECT seq, template_sha, output_sha, default_template_sha FROM site_releases
+    `SELECT seq, template_sha, settings_sha, output_sha, default_template_sha FROM site_releases
       WHERE tenant_id = ? AND seq = ?`,
   )
     .bind(tenantId, seq)
-    .first<{ seq: number; template_sha: string; output_sha: string; default_template_sha: string }>();
+    .first<{
+      seq: number;
+      template_sha: string;
+      settings_sha: string;
+      output_sha: string;
+      default_template_sha: string;
+    }>();
   return row
     ? {
         seq: Number(row.seq),
         templateSha: row.template_sha,
+        settingsSha: String(row.settings_sha ?? ""),
         outputSha: row.output_sha,
         defaultTemplateSha: row.default_template_sha,
       }
@@ -227,7 +249,7 @@ export async function publishSite(
   const idemKey = (input.idemKey ?? "").trim();
   if (idemKey) {
     const hit = await env.DB.prepare(
-      `SELECT seq, template_sha, output_sha, default_template_sha, files, bytes FROM site_releases
+      `SELECT seq, template_sha, settings_sha, output_sha, default_template_sha, files, bytes FROM site_releases
         WHERE tenant_id = ? AND idem_key = ? ORDER BY seq DESC LIMIT 1`,
     )
       .bind(tenantId, idemKey)
@@ -239,6 +261,7 @@ export async function publishSite(
         files: Number(hit.files),
         bytes: Number(hit.bytes),
         templateSha: String(hit.template_sha),
+        settingsSha: String(hit.settings_sha ?? ""),
         outputSha: String(hit.output_sha),
         defaultTemplateSha: String(hit.default_template_sha),
         // 幂等命中没重新渲染：S2 是"这次渲染"的结论，这里不猜（空 = 不提示）
@@ -248,17 +271,29 @@ export async function publishSite(
     }
   }
 
-  // ── 3) 渲染：写内容寻址的 `art/<sha>/`（设计 + 当前设置 → 字节）──────
+  // ── 3) 设置：校验后写快照（发布记录必须有设置）──────────────────────
+  const normalized = normalizeDraftSettings(
+    input.settings ?? { values: STARTER_SETTINGS, collections: EMPTY_COLLECTIONS },
+  );
+  if (!normalized.ok) return err(normalized.code, normalized.message);
+  const settings = normalized.settings;
+  const settingsSha = await writeSettingsSnapshot(env, tenantId, settings);
+  if (!settingsSha) {
+    return err("r2_not_configured", "没有绑定 SITES（R2）：设置快照无处可放。见 docs/self-host.md 的站点一节");
+  }
+
+  // ── 4) 渲染：写内容寻址的 `art/<sha>/`（设计 + 设置快照 → 字节）──────
   const rendered = await renderSite(env, tenantId, {
     apiBase: input.apiBase ?? "",
     templateSha: sha,
+    settings,
     ...(input.brandFallback ? { brandFallback: input.brandFallback } : {}),
   });
   if (!rendered.ok) {
     return err(rendered.code, rendered.message, rendered.issues);
   }
 
-  // ── 4) 版本号：以 D1 为准（KV 只是指针，不能当计数器用）──────────────
+  // ── 5) 版本号：以 D1 为准（KV 只是指针，不能当计数器用）──────────────
   const maxRow = await env.DB.prepare(
     `SELECT COALESCE(MAX(seq), 0) AS n FROM site_releases WHERE tenant_id = ?`,
   )
@@ -266,17 +301,18 @@ export async function publishSite(
     .first<{ n: number }>();
   const version = Number(maxRow?.n ?? 0) + 1;
 
-  // ── 5) 记账。seq 唯一索引会挡住并发发布撞号 ────────────────────────
+  // ── 6) 记账。seq 唯一索引会挡住并发发布撞号 ────────────────────────
   try {
     await env.DB.prepare(
       `INSERT INTO site_releases
-         (tenant_id, seq, template_sha, output_sha, default_template_sha, files, bytes, idem_key, created_by, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (tenant_id, seq, template_sha, settings_sha, output_sha, default_template_sha, files, bytes, idem_key, created_by, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
       .bind(
         tenantId,
         version,
         sha,
+        settingsSha,
         rendered.outputSha,
         defaultSha,
         rendered.files,
@@ -290,11 +326,11 @@ export async function publishSite(
     return err("version_conflict", "有人同时在发布，请重试");
   }
 
-  // ── 6) **最后一步**：切指针（site-serve 的指针缓存 5 s，最多 5 秒生效）──
+  // ── 7) **最后一步**：切指针（site-serve 的指针缓存 5 s，最多 5 秒生效）──
   await switchPointer(
     env,
     tenantId,
-    { releaseSeq: version, outputSha: rendered.outputSha, renderedAt: new Date().toISOString(), settingsRev: rendered.settingsRev },
+    { releaseSeq: version, outputSha: rendered.outputSha, renderedAt: new Date().toISOString() },
     "publish",
     input.actor ?? input.trigger ?? null,
   );
@@ -305,6 +341,7 @@ export async function publishSite(
     files: rendered.files,
     bytes: rendered.bytes,
     templateSha: sha,
+    settingsSha,
     outputSha: rendered.outputSha,
     defaultTemplateSha: defaultSha,
     unusedSettings: rendered.unusedSettings,
@@ -342,116 +379,52 @@ export async function switchPointer(
   await writePointer(env, tenantId, next);
 }
 
-export type RerenderResult =
+export type RollbackResult =
   | {
       ok: true;
-      /** 这次真的重渲染了吗（从没发布过 = false：没有线上模板可烘） */
-      rendered: boolean;
-      outputSha: string | null;
-      renderedAt: string | null;
-      settingsRev: number;
-      /** S2：设了值但模板没用到（没渲染时为空） */
-      unusedSettings: string[];
+      /** 切到哪一版 */
+      releaseSeq: number;
+      /** 这一版的输出（线上字节） */
+      outputSha: string;
+      renderedAt: string;
     }
   | { ok: false; code: string; message: string; issues?: string[] };
 
 /**
- * **重渲染**：用**现在的设置**把**线上那一份设计**重新渲染一遍。
+ * 回滚：把指针切回某一版的输出。
  *
- * 触发点：保存设置之后（`PUT /api/site/settings` 与后台同一件事）。发布版本不动
- * —— 换颜色不是发新版；线上指针只换 `output_sha`，`site-serve` 5 秒内就换成新的。
- *
- * 还没发布过 ⇒ 什么都不做（没有线上模板可烘）：第一次发布才产生 v1。
+ * 发布记录是不可变快照（模板 + 设置 + 输出），所以回滚**不重渲染**——直接用
+ * 那一版的 `art/<output_sha>/`。这也是"线上 = 当前发布记录"的直接结果。
  */
-export async function rerenderSite(
-  env: Env,
-  tenantId: string,
-  input: { apiBase: string; brandFallback?: string },
-): Promise<RerenderResult> {
-  const settings0 = await readSiteSettings(env);
-  const pointer = await readPointer(env, tenantId);
-  if (!pointer || pointer.releaseSeq === null) {
-    return {
-      ok: true,
-      rendered: false,
-      outputSha: null,
-      renderedAt: null,
-      settingsRev: settings0.rev,
-      unusedSettings: [],
-    };
-  }
-  const release = await releaseOf(env, tenantId, pointer.releaseSeq);
-  if (!release) {
-    return {
-      ok: false,
-      code: "template_missing",
-      message: `线上指的是第 ${pointer.releaseSeq} 版，但发布记录里没有它（数据库被清过？）`,
-    };
-  }
-
-  const rendered = await renderSite(env, tenantId, {
-    apiBase: input.apiBase,
-    templateSha: release.templateSha,
-    ...(input.brandFallback ? { brandFallback: input.brandFallback } : {}),
-  });
-  if (!rendered.ok) {
-    // 设置已经存下了，但渲染不出来：指针不动，线上继续服务上一份输出。
-    // 调用方要把这句话如实告诉租户（"设置已保存，但线上没换"）。
-    return { ok: false, code: rendered.code, message: rendered.message, ...(rendered.issues ? { issues: rendered.issues } : {}) };
-  }
-
-  const renderedAt = new Date().toISOString();
-  await writePointer(env, tenantId, {
-    releaseSeq: pointer.releaseSeq,
-    outputSha: rendered.outputSha,
-    renderedAt,
-    settingsRev: rendered.settingsRev,
-  });
-  return {
-    ok: true,
-    rendered: true,
-    outputSha: rendered.outputSha,
-    renderedAt,
-    settingsRev: rendered.settingsRev,
-    unusedSettings: rendered.unusedSettings,
-  };
-}
-
-/** 回滚：设计回到 `seq`，但用**当前**设置重渲染（身份不回滚） */
 export async function rollbackSite(
   env: Env,
   tenantId: string,
   seq: number,
-  input: { apiBase: string; actor: string | null; brandFallback?: string },
-): Promise<RerenderResult> {
+  input: { actor: string | null },
+): Promise<RollbackResult> {
   if (!env.HOSTS) return { ok: false, code: "kv_not_configured", message: "没有绑定 HOSTS（KV）" };
+  if (!env.SITES) return { ok: false, code: "r2_not_configured", message: "没有绑定 SITES（R2）" };
   const release = await releaseOf(env, tenantId, seq);
   if (!release) {
     return { ok: false, code: "unknown_version", message: `没有 ${seq} 这一版` };
   }
-  const rendered = await renderSite(env, tenantId, {
-    apiBase: input.apiBase,
-    templateSha: release.templateSha,
-    ...(input.brandFallback ? { brandFallback: input.brandFallback } : {}),
-  });
-  if (!rendered.ok) return rendered;
-
+  const exists = await env.SITES.head(`${artPrefix(release.outputSha)}index.html`);
+  if (!exists) {
+    return {
+      ok: false,
+      code: "output_missing",
+      message: `第 ${seq} 版的输出在 R2 里找不到了，不能回滚到它`,
+    };
+  }
   const renderedAt = new Date().toISOString();
   await switchPointer(
     env,
     tenantId,
-    { releaseSeq: seq, outputSha: rendered.outputSha, renderedAt, settingsRev: rendered.settingsRev },
+    { releaseSeq: seq, outputSha: release.outputSha, renderedAt },
     "rollback",
     input.actor,
   );
-  return {
-    ok: true,
-    rendered: true,
-    outputSha: rendered.outputSha,
-    renderedAt,
-    settingsRev: rendered.settingsRev,
-    unusedSettings: rendered.unusedSettings,
-  };
+  return { ok: true, releaseSeq: seq, outputSha: release.outputSha, renderedAt };
 }
 
 export interface SiteState {
@@ -459,12 +432,13 @@ export interface SiteState {
   active: number | null;
   /** 模板从哪来：`release:v7` = 线上那一版；`default` = 还没发布过 */
   templateFrom: string;
-  /** 线上正在服务的那份输出（`art/<sha>/`）+ 它是什么时候、用哪版设置烘出来的 */
-  live: { outputSha: string; renderedAt: string; settingsRev: number } | null;
+  /** 线上正在服务的那份输出（`art/<sha>/`）+ 它是什么时候渲染的 */
+  live: { outputSha: string; renderedAt: string } | null;
   /** 最近若干版，最新在前 */
   releases: {
     seq: number;
     template_sha: string;
+    settings_sha: string;
     output_sha: string;
     files: number;
     bytes: number;
@@ -476,13 +450,14 @@ export async function siteState(env: Env, tenantId: string): Promise<SiteState> 
   const pointer = await readPointer(env, tenantId);
 
   const rows = await env.DB.prepare(
-    `SELECT seq, template_sha, output_sha, files, bytes, created_at
+    `SELECT seq, template_sha, settings_sha, output_sha, files, bytes, created_at
        FROM site_releases WHERE tenant_id = ? ORDER BY seq DESC LIMIT 20`,
   )
     .bind(tenantId)
     .all<{
       seq: number;
       template_sha: string;
+      settings_sha: string;
       output_sha: string;
       files: number;
       bytes: number;
@@ -494,11 +469,7 @@ export async function siteState(env: Env, tenantId: string): Promise<SiteState> 
     active,
     templateFrom: active ? `release:v${active}` : "default",
     live: pointer
-      ? {
-          outputSha: pointer.outputSha,
-          renderedAt: pointer.renderedAt,
-          settingsRev: pointer.settingsRev,
-        }
+      ? { outputSha: pointer.outputSha, renderedAt: pointer.renderedAt }
       : null,
     releases: rows.results ?? [],
   };

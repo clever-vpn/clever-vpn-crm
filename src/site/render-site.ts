@@ -1,16 +1,9 @@
 /**
- * **渲染**：把「一份模板 + 当前设置」渲染成输出，写进**内容寻址**的 `art/<sha>/`。
+ * **渲染**：把「一份模板 + 一份设置快照」渲染成输出，写进**内容寻址**的 `art/<sha>/`。
  *
- * 为什么它和发布是两件事（契约 `site-studio.md` §0.1 / D3）：
- *
- *   · **发布** = 租户在设计器里发布了一版模板：有签收、产生版本号（`site_releases` 一行）、
- *     所有租户都看得见"第 N 版"。
- *   · **渲染** = 用**现在**的设置把**现在**这份模板渲染一遍。没有签收、不记账。
- *
- * 设置（站名、配色、首屏文案）是租户**关于自己的事实**，改它不该占一个发布版本号；
- * 但它确实要改变线上的字节 —— 所以保存设置之后自动重渲染一次，指针只换 `output_sha`，
- * `release_seq` 不动。反过来，回滚模板时用**当前**设置重渲染那个旧设计，
- * 于是"模板回退、设置不回退"。
+ * 模型（契约 `site-studio.md` §1）：站点 = 模板 + 设置；**发布记录** = 模板快照 +
+ * 设置快照 + 输出。渲染只发生在发布时：设置由发布方传入（草稿），或由回滚/导出时
+ * 从快照读；运行时 `site-serve` 只读 `art/`，不再回填。
  *
  * 内容寻址的三条纪律：
  *
@@ -25,8 +18,9 @@ import { contentTypeOfPath, isTextPath, readTemplate, defaultTemplateFiles, defa
 import { RETURN_HTML, SDK_JS } from "./sdk";
 import { renderTemplate } from "./render.mjs";
 import { isInternalSetting } from "./settings";
-import { buildScope, readSiteSettings, setValues } from "./settings";
+import { buildScope, setValues, settingsShaOf } from "./settings";
 
+import type { DraftSettings } from "./settings";
 import type { Env } from "../env";
 
 /** `art/<sha-hex>/` —— 与 `workers/site/src/index.ts` 严格一致 */
@@ -73,6 +67,8 @@ export interface RenderInput {
   apiBase: string;
   /** 模板 sha（`tpl/<sha>/`）；等于默认模板 sha 时用代码里的默认模板 */
   templateSha: string;
+  /** 这次渲染用的设置（发布方给的草稿值，或发布记录里的快照） */
+  settings: DraftSettings;
   /** 站名为空时的兜底（一般是 CRM 自己的品牌名） */
   brandFallback?: string;
 }
@@ -84,12 +80,12 @@ export type RenderResult =
       outputSha: string;
       files: number;
       bytes: number;
-      /** 渲染用的设置版本（界面上"设置 rev N"就是它） */
-      settingsRev: number;
+      /** 这次渲染用的设置快照指纹（发布记录用它做血缘） */
+      settingsSha: string;
       /**
        * **S2**：设了值、但这份模板没用到（也看不出通过派生值用到）的路径。
        *
-       * 判据只有一条：`site_settings.values` 里非空的路径，模板里既没有 `{{它}}`
+       * 判据只有一条：设置里非空的路径，模板里既没有 `{{它}}`
        * 也没有 `data-repeat` / `data-if` 用它 —— 那就是"改了也不会变"。
        * 派生值算消费：`{{site.footer}}` 用到了站名与法务主体。
        */
@@ -144,10 +140,11 @@ export async function renderSite(
   const issues = lintManifest(raw.map((f) => ({ key: f.path, size: f.body.byteLength })));
   if (issues.length > 0) return fail("l0_failed", "输出没有通过发布前检查", issues);
 
-  // ── 3) 渲染：设置是**现在**的值（这就是"设置改了就重渲染"的意义）────
-  const settings = await readSiteSettings(env);
+  // ── 3) 渲染：设置由调用方传入（发布时的草稿值，或快照）──────────────
+  const settings = input.settings;
   const flat = setValues(settings.values);
   const scope = buildScope(settings, input.brandFallback ?? "我的站点");
+  const settingsSha = await settingsShaOf(settings);
   const rendered: Array<[string, string | ArrayBuffer, string]> = [];
   const entries: Entry[] = [];
   for (const file of raw) {
@@ -217,7 +214,7 @@ export async function renderSite(
     outputSha,
     files: rendered.length,
     bytes,
-    settingsRev: settings.rev,
+    settingsSha,
     unusedSettings: unusedOf(raw, settings.values),
   };
 }
