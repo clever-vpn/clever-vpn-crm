@@ -22,6 +22,12 @@ import { ENGINE_ID } from "./engine.generated";
 import { SITE_CONTRACT } from "./meta";
 import { latestRelease } from "./publish";
 import {
+  EMPTY_COLLECTIONS,
+  STARTER_SETTINGS,
+  readSettingsSnapshot,
+  settingsShaOf,
+} from "./settings";
+import {
   defaultTemplateFiles,
   defaultTemplateSha,
   describeFiles,
@@ -29,6 +35,7 @@ import {
   templateSha,
 } from "./template-store";
 
+import type { DraftSettings } from "./settings";
 import type { Env } from "../env";
 
 export interface TemplateFileOut {
@@ -57,6 +64,14 @@ export interface TemplateOut {
    * 不需要"把指针还原"这一步。
    */
   files: TemplateFileOut[];
+  /**
+   * 这一份基点的设置（release = 该版快照；default = 起始设置）。
+   *
+   * 草稿的"起点"现在包含模板 **和** 设置：重置/从某版恢复时，两者一起恢复。
+   */
+  settings: DraftSettings;
+  /** 设置快照的内容指纹（`sha256:<hex>`） */
+  settings_sha: string;
 }
 
 export interface TemplateQuery {
@@ -78,6 +93,8 @@ async function pack(
   from: TemplateFrom,
   seq: number | null,
   raw: { path: string; body: ArrayBuffer }[],
+  settings: DraftSettings,
+  settingsSha: string,
 ): Promise<TemplateOut | null> {
   if (raw.length === 0) return null;
   const files = raw.map((f) => ({ path: f.path, body: new Uint8Array(f.body) }));
@@ -101,6 +118,8 @@ async function pack(
     engine: ENGINE_ID,
     contract: SITE_CONTRACT,
     files: out,
+    settings,
+    settings_sha: settingsSha,
   };
 }
 
@@ -110,7 +129,8 @@ async function defaultTemplate(): Promise<TemplateOut | null> {
     const bytes = toBytes(f.body);
     return { path: f.path, body: bytes.buffer.slice(0) as ArrayBuffer };
   });
-  const packed = await pack("default", null, raw);
+  const settings: DraftSettings = { values: STARTER_SETTINGS, collections: EMPTY_COLLECTIONS };
+  const packed = await pack("default", null, raw, settings, await settingsShaOf(settings));
   if (!packed) return null;
   return { ...packed, sha: await defaultTemplateSha() };
 }
@@ -118,11 +138,19 @@ async function defaultTemplate(): Promise<TemplateOut | null> {
 /** 某次发布的模板快照；内容读不到就返回 null（不退回默认模板） */
 async function releaseTemplate(
   env: Env,
+  tenantId: string,
   templateSha: string,
   seq: number,
+  settingsSha: string,
 ): Promise<TemplateOut | null> {
   const raw = await readTemplate(env, templateSha);
-  const packed = await pack("release", seq, raw);
+  if (raw.length === 0) return null;
+  if (!settingsSha) return null;
+  const settings = await readSettingsSnapshot(env, tenantId, settingsSha);
+  // 发布记录必须有设置快照；缺了就是存储坏了，不猜一个起点
+  if (!settings) return null;
+  const digest = settingsSha;
+  const packed = await pack("release", seq, raw, settings, digest);
   if (!packed) return null;
   // 用**库里记的** sha，而不是重算的：内容寻址意味着两者必须相等，不相等就是
   // 存储坏了（这时宁可暴露出来，也不要悄悄用另一个值）
@@ -142,7 +170,7 @@ export async function templateOf(
   if (query.from === "default") return defaultTemplate();
 
   const latest = await latestRelease(env, tenantId);
-  if (latest) return releaseTemplate(env, latest.templateSha, latest.seq);
+  if (latest) return releaseTemplate(env, tenantId, latest.templateSha, latest.seq, latest.settingsSha);
   // 显式要 release 却没有发布：明确失败，不退回默认模板
   if (query.from === "release") return null;
   return defaultTemplate();

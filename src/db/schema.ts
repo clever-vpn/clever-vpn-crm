@@ -1081,6 +1081,8 @@ export const siteReleases = sqliteTable(
     seq: integer("seq").notNull(),
     /** 模板（内容寻址）：`sha256:<hex>`，存 `tpl/<hex>/files/` */
     template_sha: text("template_sha").notNull(),
+    /** 设置快照（内容寻址）：`sha256:<hex>`，存 `cfg/<tenant>/<hex>.json`；旧发布为空 */
+    settings_sha: text("settings_sha").notNull().default(""),
     /** 渲染后的输出指纹（契约 §5.1 的算法，两侧同一份） */
     output_sha: text("output_sha").notNull(),
     /** 血缘：建站时的默认模板内容指纹（默认模板不版本化，只有这一个戳） */
@@ -1121,37 +1123,6 @@ export const sitePointerLog = sqliteTable(
     idxTenantAt: index("idx_site_pointer_log_tenant_at").on(t.tenant_id, t.created_at),
   }),
 );
-
-/**
- * 站点品牌设置（一行一个租户）。**发布时**把这些值渲染进输出，运行时不再回填
- * （`clever-vpn-docs/docs/contracts/clients.md` §0.1）。
- *
- * 为什么单开一张表而不是塞进 settings 的 key-value：
- * 这些字段有明确语义与校验（主色必须是 #rrggbb、名称有长度上限），混进通用 KV
- * 就没人管边界了。
- */
-export const siteSettings = sqliteTable("site_settings", {
-  /** 只有一个租户，用固定主键 1 */
-  id: integer("id").primaryKey(),
-  /**
-   * **全部设置：单行 JSON**。键 = 模板里写的路径（`site.hero.title` …），
-   * 与模板包的 `data.schema.json` 同构（standards/site-template.md §3）。
-   *
-   * 为什么不是一个字段一列：字段集合由模板声明，列式会一直加列。
-   */
-  values: text("values").notNull().default("{}"),
-  /**
-   * **集合：也是单列 JSON**，形状 `{ downloads: DownloadItem[] }`。
-   *
-   * 与 `values` 分开的理由：设置是"一个路径一个值"，集合是"一个路径一张表"，
-   * 校验规则与后台控件都不一样（键值对 vs 增删行）。但仍在**同一行**——
-   * 保存要原子（发布时两份一起渲染），乐观锁也只该有一个号。
-   */
-  collections: text("collections").notNull().default("{}"),
-  /** 乐观锁：每次写 +1。CRM 后台与 studio 都能改，`PUT` 带 `if_rev`，不匹配返 409 */
-  rev: integer("rev").notNull().default(0),
-  updated_at: text("updated_at").notNull().default(""),
-});
 
 /**
  * 租户的站点资产（logo / 内容图 / 图标原图）。**字节在 R2，这里只有元数据。**

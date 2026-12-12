@@ -7,7 +7,7 @@
  *   2. **输出按内容寻址**：`art/<sha>/` 写进去就不再改 —— 同内容只占一份，
  *      不同内容绝不同目录（设置改了 ⇒ 新 sha）。
  *   3. **L0 闸门在服务端**：studio 可以被绕过，指针一翻就是线上，所以这里必须也拦。
- *   4. **设置改了不产生版本**：`rerenderSite()` 只换指针的 `output_sha`。
+ *   4. **设置保存不再动线上**：设置随发布进快照；发布才换指针。
  */
 import { beforeEach, describe, expect, it } from "vitest";
 
@@ -17,15 +17,10 @@ import {
   activeKey,
   publishSite,
   readPointer,
-  rerenderSite,
   siteState,
 } from "../../src/site/publish";
 import { storeTemplate } from "../../src/site/template-store";
-import {
-  buildScope,
-  readSiteSettings,
-  saveSiteSettings,
-} from "../../src/site/settings";
+import { buildScope, normalizeDraftSettings } from "../../src/site/settings";
 
 const TENANT = "42";
 const BASE = "https://acme.clever-panel.win";
@@ -131,7 +126,6 @@ describe("发布", () => {
     expect(await readPointer(env, TENANT)).toMatchObject({
       releaseSeq: 1,
       outputSha: shaOf(result as never),
-      settingsRev: 0,
     });
   });
 
@@ -278,51 +272,24 @@ describe("平台文件：发布时写 /_crm/config.js", () => {
   });
 });
 
-describe("站点设置：单行 JSON + rev 乐观锁", () => {
-  it("校验：色值、邮箱、长度、未知字段", async () => {
+describe("设置校验（草稿 / 发布快照）", () => {
+  it("校验：色值、邮箱、长度、未知字段", () => {
     expect(
-      await saveSiteSettings(env, { values: { site: { theme: { color: { primary: "red" } } } } }),
+      normalizeDraftSettings({ values: { site: { theme: { color: { primary: "red" } } } } }),
     ).toMatchObject({ ok: false, code: "bad_color" });
     expect(
-      await saveSiteSettings(env, { values: { site: { contact_email: "nope" } } }),
+      normalizeDraftSettings({ values: { site: { contact_email: "nope" } } }),
     ).toMatchObject({ ok: false, code: "bad_email" });
     expect(
-      await saveSiteSettings(env, { values: { site: { name: "x".repeat(25) } } }),
+      normalizeDraftSettings({ values: { site: { name: "x".repeat(25) } } }),
     ).toMatchObject({ ok: false, code: "too_long" });
     expect(
-      await saveSiteSettings(env, { values: { site: { nickname: "x" } } }),
+      normalizeDraftSettings({ values: { site: { nickname: "x" } } }),
     ).toMatchObject({ ok: false, code: "unknown_field" });
   });
 
-  it("整份替换、rev 递增、永远只有一行", async () => {
-    const a = await saveSiteSettings(env, { values: { site: { name: "Acme VPN" } } });
-    expect(a.ok && a.settings.rev).toBe(1);
-    const b = await saveSiteSettings(env, {
-      values: { site: { name: "Acme 2", tagline: "快" } },
-    });
-    expect(b.ok && b.settings.rev).toBe(2);
-    const got = await readSiteSettings(env);
-    expect(got.values).toMatchObject({ site: { name: "Acme 2", tagline: "快" } });
-    const rows = await env.DB.prepare(
-      "SELECT COUNT(*) AS c FROM site_settings",
-    ).first<{ c: number }>();
-    expect(rows?.c).toBe(1);
-  });
-
-  it("rev 不匹配 ⇒ rev_conflict（后台与 studio 同时改）", async () => {
-    const first = await saveSiteSettings(env, { values: { site: { name: "A" } } });
-    const rev = first.ok ? first.settings.rev : 0;
-    expect(
-      await saveSiteSettings(env, { ifRev: rev - 1, values: { site: { name: "B" } } }),
-    ).toMatchObject({ ok: false, code: "rev_conflict" });
-    expect(
-      await saveSiteSettings(env, { ifRev: rev, values: { site: { name: "B" } } }),
-    ).toMatchObject({ ok: true });
-  });
-
-  it("下载入口是集合：同平台可以挂多个渠道", async () => {
-    const r = await saveSiteSettings(env, {
-      // `contract: 7`：下载页的补充说明不是设置项了（单页单处，写进 HTML）
+  it("下载入口是集合：同平台可以挂多个渠道", () => {
+    const r = normalizeDraftSettings({
       values: {},
       collections: {
         downloads: [
@@ -332,16 +299,16 @@ describe("站点设置：单行 JSON + rev 乐观锁", () => {
         ],
       },
     });
-    expect(r).toMatchObject({ ok: true });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
 
-    const got = await readSiteSettings(env);
     // label 留空 ⇒ 按 kind 兜一个，别在页面上留个空按钮
-    expect(got.collections.downloads[2]).toMatchObject({
+    expect(r.settings.collections.downloads[2]).toMatchObject({
       platform: "ios",
       label: "应用商店",
     });
 
-    const scope = buildScope(got, "兜底") as unknown as {
+    const scope = buildScope(r.settings, "兜底") as unknown as {
       site: { download: Record<string, Array<{ label: string; url: string }>> };
     };
     const windows: Array<{ label: string }> = scope.site.download.windows ?? [];
@@ -350,26 +317,22 @@ describe("站点设置：单行 JSON + rev 乐观锁", () => {
     expect(scope.site.download.macos).toEqual([]);
   });
 
-  it("下载入口的校验：平台/渠道是封闭集合，链接只收 http(s)", async () => {
-    const base = { values: {}, collections: { downloads: [] as unknown[] } };
+  it("下载入口的校验：平台/渠道是封闭集合，链接只收 http(s)", () => {
     const save = (item: Record<string, unknown>) =>
-      saveSiteSettings(env, {
-        ...base,
-        collections: { downloads: [item] },
-      });
+      normalizeDraftSettings({ values: {}, collections: { downloads: [item] } });
 
-    expect(await save({ platform: "symbian", kind: "store", url: "https://a.b" }))
+    expect(save({ platform: "symbian", kind: "store", url: "https://a.b" }))
       .toMatchObject({ ok: false, code: "bad_platform" });
-    expect(await save({ platform: "ios", kind: "torrent", url: "https://a.b" }))
+    expect(save({ platform: "ios", kind: "torrent", url: "https://a.b" }))
       .toMatchObject({ ok: false, code: "bad_kind" });
     for (const bad of ["javascript:alert(1)", "//cdn.example.com/a.dmg", "ftp://x/y", ""]) {
-      expect(await save({ platform: "ios", kind: "file", url: bad })).toMatchObject({
+      expect(save({ platform: "ios", kind: "file", url: bad })).toMatchObject({
         ok: false,
         code: "bad_url",
       });
     }
     expect(
-      await saveSiteSettings(env, {
+      normalizeDraftSettings({
         values: {},
         collections: {
           downloads: Array.from({ length: 21 }, () => ({
@@ -381,19 +344,6 @@ describe("站点设置：单行 JSON + rev 乐观锁", () => {
       }),
     ).toMatchObject({ ok: false, code: "too_many" });
   });
-
-  it("只改设置、不传集合 ⇒ 下载入口原样保留", async () => {
-    await saveSiteSettings(env, {
-      values: { site: { name: "A" } },
-      collections: {
-        downloads: [{ platform: "macos", kind: "file", url: "https://dl.test/a.dmg" }],
-      },
-    });
-    const r = await saveSiteSettings(env, { values: { site: { name: "B" } } });
-    expect(r).toMatchObject({ ok: true });
-    const got = await readSiteSettings(env);
-    expect(got.collections.downloads).toHaveLength(1);
-  });
 });
 
 describe("发布：把设置渲染进输出", () => {
@@ -402,11 +352,14 @@ describe("发布：把设置渲染进输出", () => {
       "index.html":
         "<title>{{site.name}}</title><h1>{{site.tagline}}</h1><footer>{{site.footer}}</footer>",
     });
-    await saveSiteSettings(env, {
-      values: { site: { name: "Acme VPN", tagline: "快、稳、不记日志" } },
+    const r = await publishSite(env, TENANT, {
+      templateSha: seed1,
+      apiBase: BASE,
+      settings: {
+        values: { site: { name: "Acme VPN", tagline: "快、稳、不记日志" } },
+        collections: { downloads: [] },
+      },
     });
-
-    const r = await publishSite(env, TENANT, { templateSha: seed1, apiBase: BASE });
     expect(r.ok).toBe(true);
 
     const html = await (await SITES.get(`${artOf(shaOf(r as never))}index.html`))?.text();
@@ -428,9 +381,11 @@ describe("发布：把设置渲染进输出", () => {
       "index.html": "<h1>{{site.name}}</h1>",
       "site.css": ":root{--brand: {{site.theme.color.primary}};}",
     });
-    await saveSiteSettings(env, { values: { site: { name: "Acme" } } });
-
-    const r = await publishSite(env, TENANT, { templateSha: seed3, apiBase: BASE });
+    const r = await publishSite(env, TENANT, {
+      templateSha: seed3,
+      apiBase: BASE,
+      settings: { values: { site: { name: "Acme" } }, collections: { downloads: [] } },
+    });
     const css = await (await SITES.get(`${artOf(shaOf(r as never))}site.css`))?.text();
     expect(css).toContain("--brand: #4f46e5");
   });
@@ -440,22 +395,26 @@ describe("发布：把设置渲染进输出", () => {
       "index.html":
         '<footer><a data-if="site.contact_email" href="mailto:{{site.contact_email}}">联系我们</a></footer>',
     });
-    await saveSiteSettings(env, {
-      values: { site: { name: "Acme", contact_email: "help@acme.test" } },
+    const r = await publishSite(env, TENANT, {
+      templateSha: seed4,
+      apiBase: BASE,
+      settings: {
+        values: { site: { name: "Acme", contact_email: "help@acme.test" } },
+        collections: { downloads: [] },
+      },
     });
-
-    const r = await publishSite(env, TENANT, { templateSha: seed4, apiBase: BASE });
     const html = await (await SITES.get(`${artOf(shaOf(r as never))}index.html`))?.text();
     expect(html).toContain('href="mailto:help@acme.test"');
     expect(html).toContain("联系我们");
 
-    // 清掉邮箱再渲染：`data-if` 判空 ⇒ 整段链接消失
-    await saveSiteSettings(env, { values: { site: { name: "Acme" } } });
-    const again = await rerenderSite(env, TENANT, { apiBase: BASE });
-    expect(again).toMatchObject({ ok: true, rendered: true });
-    const html2 = await (
-      await SITES.get(`${artOf((again as { outputSha: string }).outputSha)}index.html`)
-    )?.text();
+    // 清掉邮箱再发一版：`data-if` 判空 ⇒ 整段链接消失
+    const again = await publishSite(env, TENANT, {
+      templateSha: seed4,
+      apiBase: BASE,
+      settings: { values: { site: { name: "Acme" } }, collections: { downloads: [] } },
+    });
+    expect(again).toMatchObject({ ok: true });
+    const html2 = await (await SITES.get(`${artOf(shaOf(again as never))}index.html`))?.text();
     expect(html2).toContain("<footer></footer>");
   });
 
@@ -463,11 +422,14 @@ describe("发布：把设置渲染进输出", () => {
     const seed5 = await sourceOf({
       "index.html": '<h1 title="{{site.name}}">{{site.name}}</h1>',
     });
-    await saveSiteSettings(env, {
-      values: { site: { name: '快 <script>不稳</h1>"' } },
+    const r = await publishSite(env, TENANT, {
+      templateSha: seed5,
+      apiBase: BASE,
+      settings: {
+        values: { site: { name: '快 <script>不稳</h1>"' } },
+        collections: { downloads: [] },
+      },
     });
-
-    const r = await publishSite(env, TENANT, { templateSha: seed5, apiBase: BASE });
     const html = await (await SITES.get(`${artOf(shaOf(r as never))}index.html`))?.text();
     expect(html).toContain(
       '<h1 title="快 &lt;script&gt;不稳&lt;/h1&gt;&quot;">快 &lt;script&gt;不稳&lt;/h1&gt;&quot;</h1>',

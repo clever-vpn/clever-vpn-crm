@@ -18,7 +18,9 @@ Status: `as-built`（本仓内部实现说明，**不是跨仓契约**）
 ```
 tpl/<template_sha>/…      模板的**内容寻址**存储（studio 发布时交上来）
   files/<包内路径>        模板里的静态文件（html/css/js/图片）
+cfg/<tenant>/<settings_sha>.json  设置快照（内容寻址；发布时写入）
 art/<output_sha>/…      渲染输出，**内容寻址**（渲染后的全部文件 + 素材 + _crm/*）
+staging/<tenant>/<批次>/… 发布暂存区（临时）
 ```
 
 > R2 前缀 `art/` 是历史键名（内容 = 输出 / output）；改名要迁所有对象，故保留。
@@ -34,7 +36,8 @@ art/<output_sha>/…      渲染输出，**内容寻址**（渲染后的全部�
     `window.CRM_API_BASE`；模板里**没有** `_crm/`，出现了 L0 直接拒）
   - 所有文本输出做 `{{site.*}}` 占位符替换（品牌设置，见下）
 - **输出不可变**：目录名就是整版内容的 sha，写完就不再改（同内容只占一份，不同内容
-  绝不同目录）。发布、保存设置、回滚**都只是重新渲染 + 换指针**，没有"原地覆盖"。
+  绝不同目录）。**发布** = 渲染 + 记账 + 切指针；**回滚** = 切指针（字节已经在了）；
+  **保存设置**只改 studio 草稿，不渲染、不动指针。
 
 ### 1.1 `tpl/<template_sha>/`：模板（内容寻址，不是版本）
 
@@ -66,14 +69,15 @@ studio 发布时交上来的模板走这一层。**键不是版本号，而是�
 
 ```
 host:<hostname>        { tenant_id, slot, shard, status }   写：cf-api
-site:<tenant>:active   { release_seq, output_sha,         写：本仓发布 / 渲染 / 回滚
-                         rendered_at, settings_rev }
+site:<tenant>:active   { release_seq, output_sha,         写：本仓发布 / 回滚
+                         rendered_at }
 ```
 
 - `site-serve` 先读 `host:*` 拿到租户，再读 `site:*:active` 拿到 `output_sha`，
   最后拼 R2 key `art/<output_sha>/<路径>`（`release_seq` 只用于展示与排障）。
 - **为什么是两个字段**：`release_seq` 回答"线上是哪一次发布"，`output_sha` 回答
-  "线上跑的是哪份字节"。换主色只换后者（不占版本号）；回滚发布只换前者 + 重渲染。
+  "线上跑的是哪份字节"。发布记录是不可变快照，所以回滚只切指针、不重渲染；
+  线上永远等于当前记录的输出，不再有"设置改了但版本没变"的中间态。
 - **旧值不读**：`artifactSha` / `bakedAt`（输出侧改名之前写下的）不再兼容；上线时把
   `site:<tenant>:active` 重写成 `outputSha` / `renderedAt`（`outputSha` 取旧值、`renderedAt`
   取旧 `bakedAt`），或让租户重新发布一次。改名前后的 `output_sha` 算法相同，重写不用重渲染。
@@ -90,38 +94,26 @@ site:<tenant>:active   { release_seq, output_sha,         写：本仓发布 / �
 - 回滚前校验"这个 `seq` 真实存在过"，防止指针指向从未发布的版本（那会 404 且难排查）
 - 保留策略未实现（契约 `site-studio.md` §9.3 定的是最近 30 版 + blob mark-and-sweep）
 
-## 4. 设置：渲染进输出（保存即重渲染）
+## 4. 设置：草稿数据 + 发布快照
 
-`site_settings`（本仓 D1，**单行 JSON**）：`values`（键就是模板里写的路径）+
-`collections`（下载入口）+ `rev`（乐观锁）。字段清单只有一份，住
-`src/site/settings.ts` 的 `SETTING_FIELDS`，对外形态是 `/api/site/meta` 的
-`capabilities`（契约 `site.md` `contract: 8`、标准 `site-template.md` §3）。
+设置**不再**是本仓的全局行。它随 studio 的草稿走（DO），发布时作为发布记录的一部分
+快照下来：
 
-| 路径 | 上限 | 说明 |
-|---|---|---|
-| `site.name` | 24 | 站名 |
-| `site.legal_name` | 40 | 法务主体（页脚署名优先用它） |
-| `site.contact_email` | 120 | 客服邮箱 |
-| `site.hero.title` / `site.hero.sub` | 24 / 60 | 首屏大标题与副标题 |
-| `site.tagline` | 120 | **只做 SEO / 分享卡片**，不进首屏 |
-| `site.theme.preset` | `light` / `dark` | 中性色底盘 |
-| `site.theme.color.{primary,accent,background,surface,text}` | `#rrggbb` | 品牌色令牌（一套五个） |
+```
+草稿（studio DO）{ values, collections }
+  → POST /api/site/publish { settings }
+  → 校验（capabilities / 长度 / 颜色 / 下载条目）
+  → settings_sha = canonical JSON 的 sha256
+  → 写 cfg/<tenant>/<settings_sha>.json
+  → 渲染（buildScope(settings)）
+  → site_releases(template_sha, settings_sha, output_sha, …) → 切指针
+```
 
-**派生值**（渲染时算，不存库、不可填）：`site.footer` = `© <年> <legal_name 或 name>`。
-
-`contract: 7` 的 `site.theme.brand` **已删除**（产品是正式发布，不留旧路径别名）——
-主色只有一个名字：`site.theme.color.primary`。
-
-校验：格式 / 枚举 / 上限，外加 `primary` 与白字的对比度 ≥ 3:1（`bad_contrast`）。
-空值不写进库，渲染时由 `buildScope()` 兜默认（`DEFAULT_COLORS`）—— 留空会让
-`--brand: ;` 变成非法 CSS，整份样式失效。
-
-输出里若残留**未定义**的 `{{site.xxx}}` ⇒ 发布直接失败（`template_token_unknown`），
-不让它漏到线上。
-
-**体积上限**：唯一口径是**整版字节**（文本 + 素材）
-`{fileBytes: 2 MB, totalBytes: 32 MB, files: 200}`，唯一出处 `src/site/limits.ts`，
-对外是 `/api/site/meta` 的 `limits`（studio 读同一份，不各自维护常量）。
+- `site_releases.settings_sha`：每次发布都有（模板 + 设置的完整快照）。
+- **保存设置不触发线上**：studio 的设置表单只写草稿；点「发布」才产生版本。
+- **回滚不重渲染**：直接用该版 `output_sha`；该版输出字节里已经有当时的设置。
+- `POST /api/site/scope`：给 studio 校验草稿设置并生成 `buildScope` 的作用域，不落库。
+- 字段清单、校验、派生值仍在本仓 `src/site/settings.ts`；`capabilities` 是对外形态。
 
 ## 5. 域名
 

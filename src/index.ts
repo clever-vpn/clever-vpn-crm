@@ -27,12 +27,13 @@ import { ENGINE_ID, ENGINE_SOURCE } from "./site/engine.generated";
 import { CHECK_ID, CHECK_SOURCE } from "./site/check.meta.generated";
 import { GUIDANCE_ID, GUIDANCE_MD } from "./site/guidance";
 import { SDK_JS, SDK_VERSION } from "./site/sdk";
-import { buildScope, readSiteSettings, saveSiteSettings } from "./site/settings";
+import { buildScope, normalizeDraftSettings, settingsShaOf } from "./site/settings";
+import type { DraftSettings } from "./site/settings";
 import { templateOf } from "./site/templates";
 import { ingestTemplate, type TemplateInput } from "./site/template-ingest";
 import { sampleDataOf, sampleRawOf } from "./site/sample";
 import { ALLOWED_EXT } from "./site/render-site";
-import { latestRelease, publishSite, rerenderSite } from "./site/publish";
+import { latestRelease, publishSite } from "./site/publish";
 import { SITE_LIMITS } from "./site/limits";
 import {
   checkTemplatePath,
@@ -305,84 +306,30 @@ export default {
       }
 
       /**
-       * studio 用：读**这个租户的**站点设置 + 渲染作用域（预览直接用它）。
+       * studio 用：把草稿设置校验一遍并生成渲染作用域（不落库）。
        *
-       * 凭据是入场时 CRM 签的 `sacc_…`（只做 `/api/site/*`，14 天，见
-       * `site/access.ts`）—— 不是租户的全权 API token。
+       * 预览、检查、发布前的 `preview.output_sha256` 都用它：`buildScope` 只有一份实现，
+       * 设置也由 CRM 校验。设置本身存在 studio 的草稿里。
        */
-      if (url.pathname === "/api/site/settings") {
+      if (url.pathname === "/api/site/scope") {
+        if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405);
         const access = await verifySiteAccess(request, env, scoped.tenantId);
         if (!access) return json({ error: "site_access_invalid" }, 401);
-
-        if (request.method === "GET") {
-          const settings = await readSiteSettings(env);
-          return json(
-            {
-              rev: settings.rev,
-              values: settings.values,
-              collections: settings.collections,
-              // 与发布时**同一套** buildScope：预览与线上不会因为"两处拼数据"而漂移
-              scope: buildScope(settings, "我的站点"),
-            },
-            );
+        let body: unknown = {};
+        try {
+          body = await request.json();
+        } catch {
+          return json({ error: "invalid_body", message: "body 必须是 JSON" }, 400);
         }
-
-        /**
-         * 设计器里改设置（契约 §4.6）：**真源在这里**，studio 只是一张表单。
-         *
-         * `if_rev` 必带：设计器与后台同时改时，那正是最容易丢改动的地方；冲突回
-         * 409，让前端去说"CRM 里刚改过"，而不是让后写的人静默覆盖先写的人。
-         */
-        if (request.method === "PUT") {
-          let body: { if_rev?: unknown; values?: unknown; collections?: unknown } = {};
-          try {
-            body = (await request.json()) as typeof body;
-          } catch {
-            return json({ error: "invalid_body", message: "body 必须是 JSON" }, 400);
-          }
-          if (typeof body.if_rev !== "number") {
-            return json(
-              { error: "rev_required", message: "必须带 if_rev（乐观锁），否则并写时谁也不知道被谁覆盖了" },
-              400,
-            );
-          }
-          const result = await saveSiteSettings(env, {
-            ifRev: body.if_rev,
-            values: body.values,
-            collections: body.collections,
-          });
-          if (!result.ok) {
-            // 冲突是 409（前端据此提示刷新），其余是 400（指出哪个字段不对）
-            return json(
-              { error: result.code, message: result.message },
-              result.code === "rev_conflict" ? 409 : 400,
-            );
-          }
-          const saved = result.settings;
-          /**
-           * **保存设置 = 自动重渲染**（契约 §0.1 / D3）：发布版本不动，只换线上输出，
-           * 所以设计器不需要再按一次"发布"。渲染失败要如实回 —— 设置存了、线上没换。
-           */
-          const rendered = await rerenderSite(env, scoped.tenantId, {
-            apiBase: (env.SITE_API_BASE ?? "").trim() || new URL(request.url).origin,
-          });
-          return json({
-            ok: true,
-            rev: saved.rev,
-            values: saved.values,
-            collections: saved.collections,
-            scope: buildScope(saved, "我的站点"),
-            live:
-              rendered.ok && rendered.rendered
-                ? { outputSha: rendered.outputSha, renderedAt: rendered.renderedAt, settingsRev: rendered.settingsRev }
-                : null,
-            ...(rendered.ok
-              ? { unused_settings: rendered.unusedSettings }
-              : { render_error: { code: rendered.code, message: rendered.message, issues: rendered.issues ?? [] } }),
-          });
+        const normalized = normalizeDraftSettings(body);
+        if (!normalized.ok) {
+          return json({ error: normalized.code, message: normalized.message }, 400);
         }
-
-        return json({ error: "method_not_allowed" }, 405);
+        return json({
+          settings: normalized.settings,
+          settings_sha: await settingsShaOf(normalized.settings),
+          scope: buildScope(normalized.settings, "我的站点"),
+        });
       }
 
       /**
@@ -427,6 +374,25 @@ export default {
         const files = Array.isArray(body.files) ? body.files : null;
 
         /**
+         * 设置随发布一起交上来（studio 草稿值）。旧客户端没带时 `publishSite`
+         * 回退读旧的全局行（迁移种子）——过渡期不炸。
+         */
+        if (body.settings === undefined) {
+          return json(
+            {
+              error: "site_settings_required",
+              message: "发布必须带 settings（发布记录 = 模板 + 设置 + 输出）",
+            },
+            400,
+          );
+        }
+        const normalizedSettings = normalizeDraftSettings(body.settings);
+        if (!normalizedSettings.ok) {
+          return json({ error: normalizedSettings.code, message: normalizedSettings.message }, 400);
+        }
+        const settings = normalizedSettings.settings;
+
+        /**
          * 两条路：
          *  - 带了 `files` = studio 交模板文件（**唯一一次跨服务写**，先入库再发布）；
          *  - 没带 = 只改数据后重发（用最近一次发布的那份模板，或默认模板）。
@@ -442,7 +408,7 @@ export default {
               package: 1,
             } as TemplateInput["manifest"],
             files: files as TemplateInput["files"],
-          });
+          }, settings);
           if (!ingested.ok) {
             return json(
               { error: ingested.code, message: ingested.message, ...(ingested.issues ? { issues: ingested.issues } : {}) },
@@ -460,6 +426,7 @@ export default {
           trigger,
           actor: trigger === "crm" ? "crm" : "studio",
           idemKey: typeof body.idem_key === "string" ? body.idem_key : undefined,
+          settings,
           apiBase,
         });
         if (!published.ok) {
@@ -496,6 +463,7 @@ export default {
            */
           public_url: siteUrlOf(env, request),
           template_sha: published.templateSha,
+          settings_sha: published.settingsSha,
           output_sha: published.outputSha,
           default_template_sha: published.defaultTemplateSha,
           files: published.files,

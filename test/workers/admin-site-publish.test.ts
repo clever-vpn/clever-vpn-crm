@@ -16,7 +16,7 @@ import { ENGINE_ID } from "../../src/site/engine.generated";
 import { SITE_CONTRACT } from "../../src/site/meta";
 import { outputShaOf } from "../../src/site/template-ingest";
 import { activeKey, readPointer } from "../../src/site/publish";
-import { buildScope, readSiteSettings } from "../../src/site/settings";
+import { buildScope, EMPTY_COLLECTIONS, STARTER_SETTINGS } from "../../src/site/settings";
 import { issueSiteAccess } from "../../src/site/access";
 import { defaultTemplateFiles, defaultTemplateSha } from "../../src/site/template-store";
 
@@ -71,7 +71,7 @@ const PAGE = pageOf("工作室那一版");
 async function publishViaStudio(page: string = PAGE): Promise<{ seq: number; public_url: string | null }> {
   (testEnv as unknown as Record<string, unknown>).APP_SECRET = "admin-site-test-key";
   const token = (await issueSiteAccess(testEnv as never, TENANT))!;
-  const settings = await readSiteSettings(testEnv as never);
+  const settings = { values: STARTER_SETTINGS, collections: EMPTY_COLLECTIONS };
   const artifact = await outputShaOf([{ path: "index.html", text: page }], buildScope(settings, "我的站点"));
   const res = await worker.default.fetch(
     new Request(`${BASE}/api/site/publish`, {
@@ -79,6 +79,7 @@ async function publishViaStudio(page: string = PAGE): Promise<{ seq: number; pub
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({
         trigger: "studio",
+        settings: { values: settings.values, collections: settings.collections },
         manifest: {
           engine: ENGINE_ID,
           contract: SITE_CONTRACT,
@@ -95,6 +96,42 @@ async function publishViaStudio(page: string = PAGE): Promise<{ seq: number; pub
   expect(res.status, "发布应成功").toBe(200);
   const body = (await res.json()) as { seq: number; public_url?: string | null };
   return { seq: body.seq, public_url: body.public_url ?? null };
+}
+
+/**
+ * 走 studio 的路发布一版，**显式带设置**（新模型：模板 + 设置一起进快照）。
+ */
+async function publishWithSettings(
+  page: string,
+  settings: { values: Record<string, unknown> },
+): Promise<{ seq: number; settings_sha: string; output_sha: string }> {
+  (testEnv as unknown as Record<string, unknown>).APP_SECRET = "admin-site-test-key";
+  const token = (await issueSiteAccess(testEnv as never, TENANT))!;
+  const draft = { values: settings.values, collections: { downloads: [] } };
+  const artifact = await outputShaOf([{ path: "index.html", text: page }], buildScope(draft, "我的站点"));
+  const res = await worker.default.fetch(
+    new Request(`${BASE}/api/site/publish`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        trigger: "studio",
+        settings: draft,
+        manifest: {
+          engine: ENGINE_ID,
+          contract: SITE_CONTRACT,
+          signoff: { by: "tenant:0", at: new Date().toISOString() },
+          preview: { output_sha256: artifact.sha },
+          files: [
+            { path: "index.html", sha256: await hex(page), bytes: new TextEncoder().encode(page).byteLength },
+          ],
+        },
+        files: [{ path: "index.html", content_b64: b64(page) }],
+      }),
+    }),
+  );
+  expect(res.status, "发布应成功").toBe(200);
+  const body = (await res.json()) as { seq: number; settings_sha: string; output_sha: string };
+  return { seq: body.seq, settings_sha: body.settings_sha, output_sha: body.output_sha };
 }
 
 beforeAll(async () => {
@@ -115,7 +152,7 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
-  for (const prefix of ["tpl/", `sites/${TENANT}/`]) {
+  for (const prefix of ["tpl/", "cfg/", `sites/${TENANT}/`]) {
     const listed = await SITES.list({ prefix });
     for (const o of listed.objects) await SITES.delete(o.key);
   }
@@ -154,17 +191,12 @@ describe("后台站点状态", () => {
   });
 });
 
-describe("后台发布", () => {
-  /**
-   * **默认模板不是可发布的内容**（2026-11-18 定）：它只是设计器里的起点。
-   * 后台点「发布站点」只能重发**租户设计过的模板**；没有模板就明确拒绝，
-   * 让新站点必须走「打开设计器 → 发布」这一步。
-   */
-  /**
-   * **设计器不受"默认模板不发布"的限制**：studio 发布前会先发布一份租户模板
-   * （`tpl/<sha>/`）。哪怕一个字都没改（内容与默认模板逐字节相同、sha 也相同），
-   * 那也是一份签收过的模板 —— 拦它等于"必须先随便改一个字才能发布第一版"。
-   */
+describe("后台发布已移除", () => {
+  it("/api/admin/site/publish ⇒ 404（发布只在 studio）", async () => {
+    const res = await call("/api/admin/site/publish", { method: "POST", body: {} });
+    expect(res.status).toBe(404);
+  });
+
   it("设计器发一份**与默认模板逐字节相同**的模板 ⇒ 允许（有模板就不算起点模板）", async () => {
     // 把默认模板原样发布一份（模拟"打开设计器立刻发布"）
     const defaultSha = await defaultTemplateSha();
@@ -179,41 +211,22 @@ describe("后台发布", () => {
       new Request(`${BASE}/api/site/publish`, {
         method: "POST",
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-        body: JSON.stringify({ trigger: "studio", template_sha: defaultSha }),
+        body: JSON.stringify({
+          trigger: "studio",
+          template_sha: defaultSha,
+          settings: { values: STARTER_SETTINGS, collections: EMPTY_COLLECTIONS },
+        }),
       }),
     );
     expect(res.status, "有租户模板就允许发布").toBe(200);
     expect(await readPointer(testEnv, TENANT)).not.toBeNull();
-  });
-
-  it("从没发布过（只有默认模板）⇒ 拒绝，不写输出、不切指针", async () => {
-    const res = await call("/api/admin/site/publish", { method: "POST", body: {} });
-    expect(res.status).toBe(409);
-    const body = (await res.json()) as { error: string; message: string };
-    expect(body.error).toBe("no_template");
-    expect(body.message).toContain("设计器");
-    expect(await readPointer(testEnv, TENANT)).toBeNull();
-    expect(await releaseCount()).toBe(0);
-  });
-
-  it("studio 发过之后，后台再发用的仍是**租户那份模板**（不退回默认模板）", async () => {
-    await publishViaStudio();
-    const res = await call("/api/admin/site/publish", { method: "POST", body: {} });
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as { version: number; templateSha: string; outputSha: string };
-    expect(body.version).toBe(2);
-
-    // 输出按内容寻址：key 用这次发布返回的 outputSha
-    const art = `art/${body.outputSha.replace(/^sha256:/, "")}/`;
-    const html = await SITES.get(`${art}index.html`);
-    expect(await html?.text()).toContain("工作室那一版");
   });
 });
 
 describe("回滚", () => {
   it("切指针 + 写审计，**不产生新版本**", async () => {
     await publishViaStudio();
-    await call("/api/admin/site/publish", { method: "POST", body: {} }); // v2
+    await publishViaStudio(pageOf("第二版")); // v2
 
     const res = await call("/api/admin/site/rollback", { method: "POST", body: { version: 1 } });
     expect(res.status).toBe(200);
@@ -271,74 +284,53 @@ async function releaseCount(): Promise<number> {
 const artOf = (sha: string): string => `art/${sha.replace(/^sha256:/, "")}/`;
 
 /**
- * **渲染 ≠ 发布**（Contract 16 / D3–D5）。
+ * **发布 = 完整快照（模板 + 设置 + 输出）**。
  *
- *   · 设置 = 租户事实：改了要立刻生效，但**不该占一个设计版本号**；
- *   · 回滚 = 设计回滚、身份不回滚：旧设计 + 现在的品牌。
+ *   · 设置保存不再动线上；发布才产生版本；
+ *   · 回滚 = 切回那一版的输出（含当时的设置），不重渲染。
  */
-describe("渲染 ≠ 发布", () => {
-  it("发布后改设置 ⇒ 线上输出换掉，但版本表不新增行、设计版本不动", async () => {
-    await publishViaStudio();
-    const before = await readPointer(testEnv, TENANT);
-    const countBefore = await releaseCount();
+describe("发布 = 完整快照", () => {
+  it("带设置发布 ⇒ 写 cfg 快照、release.settings_sha、线上按该设置渲染", async () => {
+    const r = await publishWithSettings(pageOf("首页"), { values: { site: { name: "新名字" } } });
+    expect(r.settings_sha).toMatch(/^sha256:/);
+    const row = await testEnv.DB.prepare(
+      "SELECT settings_sha FROM site_releases WHERE seq = 1",
+    ).first<{ settings_sha: string }>();
+    expect(row?.settings_sha).toBe(r.settings_sha);
 
-    const res = await call("/api/admin/site/settings", {
-      method: "PUT",
-      body: { values: { site: { name: "新名字" } } },
-    });
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as {
-      live: { outputSha: string; settingsRev: number } | null;
-      render_error?: { message: string };
-    };
-    expect(body.render_error).toBeUndefined();
-    expect(body.live).toMatchObject({ settingsRev: 1 });
-    expect(body.live!.outputSha).not.toBe(before!.outputSha);
+    const cfgKey = `cfg/${TENANT}/${r.settings_sha.replace(/^sha256:/, "")}.json`;
+    expect(await SITES.get(cfgKey)).not.toBeNull();
 
-    const after = await readPointer(testEnv, TENANT);
-    expect(after).toMatchObject({ releaseSeq: 1, settingsRev: 1 });
-    expect(after!.outputSha).toBe(body.live!.outputSha);
-
-    // 版本表一行没多
-    expect(await releaseCount()).toBe(countBefore);
-
-    // 线上那份字节里已经是新名字（site-serve 读的是同一个 art/<sha>/）
-    const html = await (await SITES.get(`${artOf(after!.outputSha)}index.html`))?.text();
+    const pointer = await readPointer(testEnv, TENANT);
+    expect(pointer).toMatchObject({ releaseSeq: 1, outputSha: r.output_sha });
+    const html = await (await SITES.get(`${artOf(r.output_sha)}index.html`))?.text();
     expect(html).toContain("新名字");
   });
 
-  it("还没发布过 ⇒ 保存设置不渲染也不报错（第一次发布才产生 v1）", async () => {
-    const res = await call("/api/admin/site/settings", {
-      method: "PUT",
-      body: { values: { site: { name: "还没上线" } } },
-    });
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as { live: unknown };
-    expect(body.live).toBeNull();
-    expect(await readPointer(testEnv, TENANT)).toBeNull();
-  });
+  it("回滚到旧版 = 切回那一版的输出（含当时的设置），不重渲染", async () => {
+    const v1 = await publishWithSettings(pageOf("旧版设计"), { values: { site: { name: "旧名字" } } });
+    const v2 = await publishWithSettings(pageOf("新版设计"), { values: { site: { name: "新名字" } } });
+    expect(v2.seq).toBe(2);
 
-  it("回滚 ⇒ 设计回到旧版，品牌名仍是当前值（身份不回滚）", async () => {
-    await publishViaStudio(pageOf("旧版设计")); // v1
-    await publishViaStudio(pageOf("新版设计")); // v2
-
-    // 先把品牌名改掉（这会自动重渲染 v2 的设计）
-    await call("/api/admin/site/settings", {
-      method: "PUT",
-      body: { values: { site: { name: "品牌名" } } },
-    });
-    expect(await releaseCount()).toBe(2);
-
+    const before = await releaseCount();
     const res = await call("/api/admin/site/rollback", { method: "POST", body: { version: 1 } });
     expect(res.status).toBe(200);
 
     const pointer = await readPointer(testEnv, TENANT);
-    expect(pointer).toMatchObject({ releaseSeq: 1 });
-    // 回滚也**不产生新版本**
-    expect(await releaseCount()).toBe(2);
+    expect(pointer).toMatchObject({ releaseSeq: 1, outputSha: v1.output_sha });
+    expect(await releaseCount()).toBe(before);
 
     const html = await (await SITES.get(`${artOf(pointer!.outputSha)}index.html`))?.text();
-    expect(html).toContain("旧版设计"); // 设计回去了
-    expect(html).toContain("品牌名"); // 身份没回退
+    expect(html).toContain("旧版设计");
+    expect(html).toContain("旧名字"); // 设置也回到那一版
+    expect(html).not.toContain("新名字");
+  });
+
+  it("后台设置路由已移除 ⇒ 404", async () => {
+    const res = await call("/api/admin/site/settings", {
+      method: "PUT",
+      body: { values: { site: { name: "x" } } },
+    });
+    expect(res.status).toBe(404);
   });
 });

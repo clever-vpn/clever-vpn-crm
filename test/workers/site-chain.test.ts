@@ -20,7 +20,7 @@ import { env as testEnv } from "./apply-migrations";
 import { ENGINE_ID } from "../../src/site/engine.generated";
 import { SITE_CONTRACT } from "../../src/site/meta";
 import { outputShaOf } from "../../src/site/template-ingest";
-import { buildScope, readSiteSettings } from "../../src/site/settings";
+import { buildScope, EMPTY_COLLECTIONS, STARTER_SETTINGS } from "../../src/site/settings";
 import { handleStudioTicket } from "../../src/site/studio-ticket";
 import type { Env } from "../../src/env";
 
@@ -114,13 +114,25 @@ beforeEach(async () => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("入场 → 回电：一条链跑通", () => {
-  it("入场给的 sacc_ 能读设置", async () => {
+  it("入场给的 sacc_ 能算作用域（草稿设置 → scope）", async () => {
     const token = await enter();
-    const res = await siteCall("/api/site/settings", token);
+    const res = await worker.default.fetch(
+      new Request("https://t-beta.clever-panel.win/api/site/scope", {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          values: { site: { name: "云端加速" } },
+          collections: { downloads: [] },
+        }),
+      }),
+    );
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { rev: number; scope: Record<string, unknown> };
-    expect(body.rev).toBeGreaterThanOrEqual(0);
-    expect((body.scope as { site?: { name?: string } }).site?.name).toBeTruthy();
+    const body = (await res.json()) as {
+      settings_sha: string;
+      scope: { site?: { name?: string } };
+    };
+    expect(body.settings_sha).toMatch(/^sha256:/);
+    expect(body.scope.site?.name).toBe("云端加速");
   });
 
   it("同一枚 sacc_ 能拉模板（没发布过 ⇒ 用部署自带的默认模板）", async () => {
@@ -144,90 +156,80 @@ describe("入场 → 回电：一条链跑通", () => {
   it("别的租户的 token：两个端点都 401（一枚 token 不能改别人家站点）", async () => {
     const { issueSiteAccess } = await import("../../src/site/access");
     const foreign = (await issueSiteAccess(envOf(), "999"))!;
-    expect((await siteCall("/api/site/settings", foreign)).status).toBe(401);
+    const scope = (token: string) =>
+      worker.default.fetch(
+        new Request("https://t-beta.clever-panel.win/api/site/scope", {
+          method: "POST",
+          headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+          body: JSON.stringify({ values: {}, collections: { downloads: [] } }),
+        }),
+      );
+    expect((await scope(foreign)).status).toBe(401);
     expect((await siteCall("/api/site/template", foreign)).status).toBe(401);
   });
 
   it("没有 token：两个端点都 401（模板也是租户内容，不是公开资料）", async () => {
     const bare = (path: string) =>
       worker.default.fetch(new Request(`https://t-beta.clever-panel.win${path}`));
-    expect((await bare("/api/site/settings")).status).toBe(401);
+    expect(
+      (
+        await worker.default.fetch(
+          new Request("https://t-beta.clever-panel.win/api/site/scope", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ values: {}, collections: { downloads: [] } }),
+          }),
+        )
+      ).status,
+    ).toBe(401);
     expect((await bare("/api/site/template")).status).toBe(401);
   });
 });
 
 /**
- * `PUT /api/site/settings`（契约 v13 §4.6）：设计器里改设置。
+ * `POST /api/site/scope`：草稿设置 → 校验 + 渲染作用域。
  *
- * 三件事：`sacc_` 能写、`if_rev` 是必带的乐观锁（冲突 409）、派生值不可写。
- * 真源永远在 CRM —— 这组用例就是在锁这条。
+ * 设置本身存在 studio 草稿里；这个端点是 CRM 唯一验收入口（`buildScope` 只有一份）。
  */
-describe("设置可写（设计器 → CRM）", () => {
-  const put = (token: string, body: unknown) =>
+describe("设置作用域（设计器 → CRM）", () => {
+  const scope = (token: string, body: unknown) =>
     worker.default.fetch(
-      new Request("https://t-beta.clever-panel.win/api/site/settings", {
-        method: "PUT",
+      new Request("https://t-beta.clever-panel.win/api/site/scope", {
+        method: "POST",
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
         body: JSON.stringify(body),
       }),
     );
 
-  it("带 if_rev 写入 ⇒ rev +1，scope 立刻反映新值", async () => {
+  it("返回 settings_sha 与 scope", async () => {
     const token = await enter();
-    const before = (await (await siteCall("/api/site/settings", token)).json()) as { rev: number };
-
-    const res = await put(token, {
-      if_rev: before.rev,
+    const res = await scope(token, {
       values: { site: { name: "云端加速" } },
+      collections: { downloads: [] },
     });
     expect(res.status).toBe(200);
     const body = (await res.json()) as {
-      ok: boolean;
-      rev: number;
-      values: { site?: { name?: string } };
+      settings_sha: string;
+      settings: { values: { site?: { name?: string } } };
       scope: { site?: { name?: string } };
     };
-    expect(body.ok).toBe(true);
-    expect(body.rev).toBe(before.rev + 1);
-    expect(body.values.site?.name).toBe("云端加速");
+    expect(body.settings_sha).toMatch(/^sha256:/);
+    expect(body.settings.values.site?.name).toBe("云端加速");
     expect(body.scope.site?.name).toBe("云端加速");
   });
 
-  it("rev 不匹配 ⇒ 409（不许后写静默覆盖先写）", async () => {
+  it("非法值 ⇒ 400；派生值不可写", async () => {
     const token = await enter();
-    const before = (await (await siteCall("/api/site/settings", token)).json()) as { rev: number };
+    const bad = await scope(token, {
+      values: { site: { theme: { color: { primary: "red" } } } },
+    });
+    expect(bad.status).toBe(400);
+    await expect(bad.json()).resolves.toMatchObject({ error: "bad_color" });
 
-    const res = await put(token, { if_rev: before.rev - 1, values: { site: { name: "x" } } });
-    expect(res.status).toBe(409);
-    await expect(res.json()).resolves.toMatchObject({ error: "rev_conflict" });
-  });
-
-  it("不带 if_rev ⇒ 400（缺乐观锁就不收）", async () => {
-    const token = await enter();
-    const res = await put(token, { values: { site: { name: "x" } } });
-    expect(res.status).toBe(400);
-    await expect(res.json()).resolves.toMatchObject({ error: "rev_required" });
-  });
-
-  it("派生值不可写 ⇒ 400（写了也不会生效，那是最糟的结果）", async () => {
-    const token = await enter();
-    const before = (await (await siteCall("/api/site/settings", token)).json()) as { rev: number };
-    const res = await put(token, {
-      if_rev: before.rev,
+    const derived = await scope(token, {
       values: { site: { footer: "© 我改的" } },
     });
-    expect(res.status).toBe(400);
-  });
-
-  it("不传 collections ⇒ 下载入口原样保留", async () => {
-    const token = await enter();
-    const before = (await (await siteCall("/api/site/settings", token)).json()) as {
-      rev: number;
-      collections: unknown;
-    };
-    const res = await put(token, { if_rev: before.rev, values: { site: { tagline: "t" } } });
-    const body = (await res.json()) as { collections: unknown };
-    expect(body.collections).toEqual(before.collections);
+    expect(derived.status).toBe(400);
   });
 });
 
@@ -271,7 +273,7 @@ describe("站点图片（路径 + 字节）", () => {
     expect(staged.status).toBe(201);
     expect(((await staged.json()) as { bytes: number }).bytes).toBe(new TextEncoder().encode(PNG).length);
 
-    const settings = await readSiteSettings(envOf());
+    const settings = { values: STARTER_SETTINGS, collections: EMPTY_COLLECTIONS };
     const artifact = await outputShaOf(
       [{ path: "index.html", text: PAGE_WITH_IMG }],
       buildScope(settings, "我的站点"),
@@ -293,6 +295,7 @@ describe("站点图片（路径 + 字节）", () => {
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
         body: JSON.stringify({
           trigger: "studio",
+          settings: { values: settings.values, collections: settings.collections },
           upload: UPLOAD,
           manifest: {
             engine: ENGINE_ID,
