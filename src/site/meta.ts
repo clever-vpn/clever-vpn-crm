@@ -51,7 +51,7 @@ import {
 export const SITE_CONTRACT = 8;
 
 /** studio⇄CRM HTTP API 的版本；与 `contract`（数据字段契约）分开。 */
-export const SITE_API_VERSION = 3;
+export const SITE_API_VERSION = 1;
 
 export type CapabilityKind =
   | "text"
