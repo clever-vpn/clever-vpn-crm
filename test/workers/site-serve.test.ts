@@ -52,7 +52,7 @@ describe('site-serve 读的是内容寻址的产物', () => {
   it('指针里的 artifact_sha 决定 R2 键（`art/<hex>/`，不带 sha256: 前缀）', async () => {
     const host = 'a.example.com';
     const bucket = r2();
-    const env = { HOSTS: kv({ templateSeq: 3, artifactSha: 'sha256:abc123' }, host, '1'), SITES: bucket };
+    const env = { HOSTS: kv({ releaseSeq: 3, artifactSha: 'sha256:abc123' }, host, '1'), SITES: bucket };
     const res = await site.fetch(request(host, '/index.html'), env as never);
 
     expect(res.status).toBe(200);
@@ -66,7 +66,7 @@ describe('site-serve 读的是内容寻址的产物', () => {
   it('设置改了重新烘焙 ⇒ 还是同一个设计版本，但读的是新目录', async () => {
     const host = 'b.example.com';
     const bucket = r2();
-    const env = { HOSTS: kv({ templateSeq: 3, artifactSha: 'sha256:def456' }, host, '2'), SITES: bucket };
+    const env = { HOSTS: kv({ releaseSeq: 3, artifactSha: 'sha256:def456' }, host, '2'), SITES: bucket };
     const res = await site.fetch(request(host, '/'), env as never);
 
     expect(res.status).toBe(200);
@@ -97,7 +97,7 @@ describe('site-serve 读的是内容寻址的产物', () => {
 
   it('未知 host ⇒ 404，绝不回落默认租户', async () => {
     const bucket = r2();
-    const env = { HOSTS: kv({ templateSeq: 1, artifactSha: 'sha256:x' }, 'e.example.com', '5'), SITES: bucket };
+    const env = { HOSTS: kv({ releaseSeq: 1, artifactSha: 'sha256:x' }, 'e.example.com', '5'), SITES: bucket };
     const res = await site.fetch(new Request('https://nobody.example.com/'), env as never);
     expect(res.status).toBe(404);
     expect(bucket.reads).toEqual([]);

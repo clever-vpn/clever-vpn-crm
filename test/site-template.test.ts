@@ -105,7 +105,7 @@ describe("其它页面：不留占位符、不留指令", () => {
 /**
  * 模板引用的每一个路径都必须在契约清单里。
  *
- * 这是把 studio 的 H1 提前到 CRM 这一侧：交付时闸门用 `/api/site/meta` 的
+ * 这是把 studio 的 H1 提前到 CRM 这一侧：发布时闸门用 `/api/site/meta` 的
  * `capabilities` 判“这个路径能不能用”，清单漏一项，一份合法模板就会被判死
  * （`{{site.footer}}` 就是这么被拦的）。模板与清单左右互查，谁漂了一目了然。
  */
@@ -119,7 +119,7 @@ describe("模板只引用清单里的路径（与 H1 同一条判据）", () => 
     .map(String)
     .filter((name) => name.endsWith(".html") && !name.startsWith("_"));
 
-  it("根路径有 index.html（交付硬项）", () => {
+  it("根路径有 index.html（发布硬项）", () => {
     expect(pages).toContain("index.html");
   });
 

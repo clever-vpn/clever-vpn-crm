@@ -1,7 +1,7 @@
 /**
- * 源包**入库前**的校验（契约 `site-studio.md` §4、§5.1）。
+ * 模板**入库前**的校验（契约 `site-studio.md` §4、§5.1）。
  *
- * 一句话：把 studio 交上来的文件变成"内容寻址的源包"，只做校验 + 存字节，
+ * 一句话：把 studio 交上来的文件变成"内容寻址的模板"，只做校验 + 存字节，
  * **不分配版本号**（那是发布记录的事，见 `publish.ts`）。
  *
  * 这个文件几乎全是**校验**，因为它是唯一一个"外部内容进入我们存储"的入口：
@@ -22,12 +22,12 @@ import { renderTemplate } from "./render.mjs";
 import { ALLOWED_EXT } from "./bake";
 import { buildScope, readSiteSettings } from "./settings";
 import { SITE_LIMITS } from "./limits";
-import { checkSourcePath, storeSource } from "./source";
+import { checkTemplatePath, storeTemplate } from "./template-store";
 import { CHECK_ID } from "./check.meta.generated";
 import { runChecks } from "./check.run.generated.mjs";
 import { TEXT_EXT } from "./check/files";
 
-import type { SourceFileInput } from "./source";
+import type { TemplateFileInput } from "./template-store";
 import type { Env } from "../env";
 
 const enc = new TextEncoder();
@@ -54,7 +54,7 @@ export const checkUploadId = (id: string): string | null =>
 /** 平台保留前缀：模板不许占（H4），交上来就拒 */
 const RESERVED = ["_crm/"];
 
-export interface DeliveryFileIn {
+export interface TemplateFileIn {
   path?: unknown;
   content_b64?: unknown;
   /**
@@ -67,33 +67,31 @@ export interface DeliveryFileIn {
   staged?: unknown;
 }
 
-export interface DeliveryManifestIn {
+export interface TemplateManifest {
   package?: unknown;
   engine?: unknown;
   contract?: unknown;
-  studio_rev?: unknown;
-  base_package?: unknown;
   preview?: { artifact_sha256?: unknown } | null;
   signoff?: { by?: unknown; at?: unknown } | null;
   files?: { path?: unknown; sha256?: unknown; bytes?: unknown }[] | null;
 }
 
-export interface DeliveryInput {
-  manifest?: DeliveryManifestIn | null;
-  files?: DeliveryFileIn[] | null;
+export interface TemplateInput {
+  manifest?: TemplateManifest | null;
+  files?: TemplateFileIn[] | null;
   /** 暂存区批次（`staged: true` 的文件从这里取字节） */
   uploadId?: string;
 }
 
-export interface DeliveryOk {
+export interface TemplateIngestOk {
   ok: true;
-  /** 源包指纹（内容寻址）；`tpl/<hex>/files/` */
+  /** 模板指纹（内容寻址）；`tpl/<hex>/files/` */
   sha: string;
   files: number;
   bytes: number;
 }
 
-export interface DeliveryErr {
+export interface TemplateIngestErr {
   ok: false;
   status: number;
   code: string;
@@ -101,14 +99,14 @@ export interface DeliveryErr {
   issues?: string[];
 }
 
-export type DeliveryResult = DeliveryOk | DeliveryErr;
+export type TemplateIngestResult = TemplateIngestOk | TemplateIngestErr;
 
 const fail = (
   status: number,
   code: string,
   message: string,
   issues?: string[],
-): DeliveryErr => ({ ok: false, status, code, message, ...(issues ? { issues } : {}) });
+): TemplateIngestErr => ({ ok: false, status, code, message, ...(issues ? { issues } : {}) });
 
 const b64ToBytes = (text: string): Uint8Array => {
   const raw = atob(text);
@@ -149,11 +147,11 @@ export async function artifactShaOf(
   return { sha: `sha256:${await sha256Hex(enc.encode(lines))}`, missing: [...missing] };
 }
 
-export async function deliverSite(
+export async function ingestTemplate(
   env: Env,
   tenantId: string,
-  input: DeliveryInput,
-): Promise<DeliveryResult> {
+  input: TemplateInput,
+): Promise<TemplateIngestResult> {
   const manifest = input.manifest ?? null;
   if (!manifest || typeof manifest !== "object") {
     return fail(400, "site_manifest_invalid", "缺少 manifest");
@@ -188,7 +186,7 @@ export async function deliverSite(
   }
 
   // ── 2) 文件：路径、保留前缀、体积 ────────────────────────────────────
-  const files: SourceFileInput[] = [];
+  const files: TemplateFileInput[] = [];
   const texts = new Map<string, string>();
   const actual = new Map<string, { sha256: string; bytes: number }>();
   let total = 0;
@@ -203,7 +201,7 @@ export async function deliverSite(
     if (RESERVED.some((prefix) => path.startsWith(prefix))) {
       return fail(400, "site_path_rejected", `${path} 是平台保留路径（/_crm/*）`);
     }
-    const problem = checkSourcePath(path);
+    const problem = checkTemplatePath(path);
     if (problem) return fail(400, "site_path_rejected", problem);
 
     let bytes: Uint8Array;
@@ -309,12 +307,12 @@ export async function deliverSite(
       422,
       "site_preview_mismatch",
       "你签收的那一版与当前数据渲染出来的不是同一页",
-      [`你看到的：${claimedArtifact}`, `现在渲染：${artifact.sha}`, "数据改动过就重新预览再交付"],
+      [`你看到的：${claimedArtifact}`, `现在渲染：${artifact.sha}`, "数据改动过就重新预览再发布"],
     );
   }
 
   // ── 5) 入库：内容寻址（同内容只存一份），**不记账、不分配版本** ──────────
-  const stored = await storeSource(env, files);
+  const stored = await storeTemplate(env, files);
   if (!stored.ok) {
     return fail(400, stored.code, stored.message);
   }

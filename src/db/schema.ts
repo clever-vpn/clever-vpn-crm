@@ -1062,11 +1062,11 @@ export type PromotionCodeRow = typeof promotionCodes.$inferSelect;
  * **发布记录**（append-only，每次发布一行）。**版本号以这张表为准**，KV 里的指针只是
  * "现在服务哪一版"（契约 `site-studio.md` §0.1.3）。
  *
- * 一次发布 = 一份源包 + 用它渲染出来的产物。两张 sha 都记在这里，于是：
+ * 一次发布 = 一份模板 + 用它渲染出来的产物。两张 sha 都记在这里，于是：
  *
- *   · `source_sha` 回答"这一版的源文件是什么" —— DO 被清后据此重建工作区；
- *   · `artifact_sha` 回答"这一版渲染出来是什么" —— 与交付时的预览指纹对齐；
- *   · `seed_sha` 是血缘戳：这个站最初是从哪个种子长出来的（种子本身不版本化）。
+ *   · `template_sha` 回答"这一版的源文件是什么" —— DO 被清后据此重建工作区；
+ *   · `artifact_sha` 回答"这一版渲染出来是什么" —— 与发布时的预览指纹对齐；
+ *   · `default_template_sha` 是血缘戳：这个站最初是从哪个默认模板长出来的（默认模板本身不版本化）。
  *
  * 为什么不用单行改指针：回滚需要知道"历史上有过哪些 n"，否则有人手滑指向一个从未
  * 发布过的版本，站点会 404 而无从排查。
@@ -1079,15 +1079,15 @@ export const siteReleases = sqliteTable(
     tenant_id: text("tenant_id").notNull().default(""),
     /** 租户内自增，从 1 起；对外是 `v<seq>`。**唯一版本号来源** */
     seq: integer("seq").notNull(),
-    /** 源包（内容寻址）：`sha256:<hex>`，存 `tpl/<hex>/files/` */
-    source_sha: text("source_sha").notNull(),
+    /** 模板（内容寻址）：`sha256:<hex>`，存 `tpl/<hex>/files/` */
+    template_sha: text("template_sha").notNull(),
     /** 渲染后的产物指纹（契约 §5.1 的算法，两侧同一份） */
     artifact_sha: text("artifact_sha").notNull(),
-    /** 血缘：建站时那个种子的内容指纹（种子不版本化，只有这一个戳） */
-    seed_sha: text("seed_sha").notNull().default(""),
+    /** 血缘：建站时的默认模板内容指纹（默认模板不版本化，只有这一个戳） */
+    default_template_sha: text("default_template_sha").notNull().default(""),
     files: integer("files").notNull(),
     bytes: integer("bytes").notNull(),
-    /** 幂等键：`<source_sha>:<settings.rev>`，同键重复发布返回已有 seq */
+    /** 幂等键：studio 用渲染后全部文件的 `contentSha`；同键重复发布返回已有 seq */
     idem_key: text("idem_key").notNull().default(""),
     /** 触发者（管理员邮箱 / `studio`）；审计用 */
     created_by: text("created_by"),
@@ -1095,7 +1095,7 @@ export const siteReleases = sqliteTable(
   },
   (t) => ({
     uqTenantSeq: uniqueIndex("uq_site_releases_tenant_seq").on(t.tenant_id, t.seq),
-    idxTenantSource: index("idx_site_releases_tenant_source").on(t.tenant_id, t.source_sha),
+    idxTenantTemplate: index("idx_site_releases_tenant_template").on(t.tenant_id, t.template_sha),
   }),
 );
 
@@ -1108,10 +1108,10 @@ export const sitePointerLog = sqliteTable(
   {
     id: integer("id").primaryKey({ autoIncrement: true }),
     tenant_id: text("tenant_id").notNull().default(""),
-    /** 切换前线上是哪一版；从没发布过时为空 */
-    from_n: integer("from_n"),
-    /** 切换后线上是哪一版 */
-    to_n: integer("to_n").notNull(),
+    /** 切换前线上是哪一次发布；从没发布过时为空 */
+    from_seq: integer("from_seq"),
+    /** 切换后线上是哪一次发布 */
+    to_seq: integer("to_seq").notNull(),
     /** `publish` / `rollback` */
     reason: text("reason").notNull(),
     created_by: text("created_by"),
@@ -1222,6 +1222,6 @@ export const cfApi = sqliteTable("cf_api", {
 });
 
 // ─────────────────────────────────────────────────────────────
-// 站点模板版本（studio ⇄ CRM 交付，契约 `site-studio.md` §5 / §7 / §9）
+// 站点模板与发布（studio ⇄ CRM 契约，契约 `site-studio.md` §5 / §7 / §9）
 // ─────────────────────────────────────────────────────────────
 

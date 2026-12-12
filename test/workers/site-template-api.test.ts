@@ -1,13 +1,13 @@
 /**
- * `GET /api/site/template` —— **重建用的源包**（Contract 14，契约 §0.1.4）。
+ * `GET /api/site/template` —— 返回一份**模板**（契约 §1/§3）。
  *
  * 这个端点存在的唯一理由：studio 的 DO 是可弃的。租户从 CRM 进来、DO 是空的时，
- * studio 必须能从 CRM 拿到"他上次发布的那份"，而不是我们自己的示例骨架。
+ * studio 必须能从 CRM 拿到"他上次发布的那份模板"，而不是我们自己的示例骨架。
  *
  * 两态 + 一条硬规则：
- *   · 发布过 ⇒ `source: "release"`，内容 = 最近一次发布记录的 `source_sha`；
- *   · 从没发布过 ⇒ `source: "seed"`，内容 = 当前部署自带的种子；
- *   · 发布过但内容读不到 ⇒ **404**（绝不退回种子 —— 那等于把租户的站换掉）。
+ *   · 发布过 ⇒ `from: "release"`，内容 = 最近一次发布记录的 `template_sha`，带 `seq`；
+ *   · 从没发布过 ⇒ `from: "default"`，内容 = 当前部署自带的默认模板，`seq: null`；
+ *   · 发布过但内容读不到 ⇒ **404**（绝不退回默认模板 —— 那等于把租户的站换掉）。
  */
 import { beforeEach, describe, expect, it } from "vitest";
 
@@ -16,7 +16,7 @@ import { exports as rawExports } from "cloudflare:workers";
 import { env as testEnv } from "./apply-migrations";
 import { issueSiteAccess } from "../../src/site/access";
 import { publishSite } from "../../src/site/publish";
-import { seedSha, storeSource } from "../../src/site/source";
+import { defaultTemplateSha, storeTemplate } from "../../src/site/template-store";
 
 /** Worker 入口（workerd 里就是默认导出，与 `site-chain.test.ts` 同一招） */
 const worker = rawExports as unknown as {
@@ -52,19 +52,26 @@ const call = async (path: string, bearer?: string) =>
     envOf(),
   );
 
-/** 造一份租户源包并发布一次 */
+/** 造一份租户模板并发布一次 */
 async function publishOnce(files: Record<string, string>): Promise<string> {
-  const stored = await storeSource(
+  const stored = await storeTemplate(
     testEnv,
     Object.entries(files).map(([path, body]) => ({ path, body })),
   );
   if (!stored.ok) throw new Error(stored.message);
   const published = await publishSite(testEnv, TENANT, {
-    sourceSha: stored.sha,
+    templateSha: stored.sha,
     apiBase: "https://crm.test",
   });
   if (!published.ok) throw new Error(published.message);
   return stored.sha;
+}
+
+interface TemplateBody {
+  from: "release" | "default";
+  seq: number | null;
+  sha: string;
+  files: { path: string; content_b64: string }[];
 }
 
 beforeEach(async () => {
@@ -78,30 +85,28 @@ beforeEach(async () => {
 });
 
 describe("GET /api/site/template", () => {
-  it("从没发布过 ⇒ 种子，sha 是内容算出来的", async () => {
+  it("从没发布过 ⇒ 默认模板，sha 是内容算出来的", async () => {
     const res = await call("/api/site/template", await token());
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { source: string; sha: string; files: { path: string }[] };
-    expect(body.source).toBe("seed");
-    expect(body.sha).toBe(await seedSha());
+    const body = (await res.json()) as TemplateBody;
+    expect(body.from).toBe("default");
+    expect(body.seq).toBeNull();
+    expect(body.sha).toBe(await defaultTemplateSha());
     expect(body.files.map((f) => f.path)).toContain("index.html");
-    // Contract 14：这个字段已经不存在了
+    // 模板没有版本
     expect(body).not.toHaveProperty("template_version");
   });
 
-  it("发布过 ⇒ 回最新发布的那份源包（不是种子）", async () => {
+  it("发布过 ⇒ 回最新发布的那份模板（带 seq，不是默认模板）", async () => {
     const sha = await publishOnce({
       "index.html": "<h1>租户自己的页面</h1>",
       "pricing.html": "<h1>价格</h1>",
     });
 
     const res = await call("/api/site/template", await token());
-    const body = (await res.json()) as {
-      source: string;
-      sha: string;
-      files: { path: string; content_b64: string }[];
-    };
-    expect(body.source).toBe("release");
+    const body = (await res.json()) as TemplateBody;
+    expect(body.from).toBe("release");
+    expect(body.seq).toBe(1);
     expect(body.sha).toBe(sha);
     const html = body.files.find((f) => f.path === "index.html")!;
     const text = new TextDecoder().decode(
@@ -110,7 +115,31 @@ describe("GET /api/site/template", () => {
     expect(text).toBe("<h1>租户自己的页面</h1>");
   });
 
-  it("发布过但内容被清掉 ⇒ 404，**不退回种子**（否则等于把站换掉）", async () => {
+  it("?from=default 发布过也回默认模板", async () => {
+    await publishOnce({ "index.html": "<h1>租户自己的页面</h1>" });
+    const res = await call("/api/site/template?from=default", await token());
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as TemplateBody;
+    expect(body.from).toBe("default");
+    expect(body.seq).toBeNull();
+    expect(body.sha).toBe(await defaultTemplateSha());
+  });
+
+  it("?from=release 没发布过 ⇒ 404（不退回默认模板）", async () => {
+    const res = await call("/api/site/template?from=release", await token());
+    expect(res.status).toBe(404);
+    const body = (await res.json()) as { error: string };
+    expect(body.error).toBe("site_template_missing");
+  });
+
+  it("非法的 from ⇒ 400", async () => {
+    const res = await call("/api/site/template?from=seed", await token());
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { error: string };
+    expect(body.error).toBe("site_from_invalid");
+  });
+
+  it("发布过但内容被清掉 ⇒ 404，**不退回默认模板**（否则等于把站换掉）", async () => {
     await publishOnce({ "index.html": "<h1>x</h1>" });
     const listed = await SITES.list({ prefix: "tpl/" });
     for (const o of listed.objects) await SITES.delete(o.key);
@@ -118,10 +147,10 @@ describe("GET /api/site/template", () => {
     const res = await call("/api/site/template", await token());
     expect(res.status).toBe(404);
     const body = (await res.json()) as { error: string };
-    expect(body.error).toBe("site_source_missing");
+    expect(body.error).toBe("site_template_missing");
   });
 
-  it("没有凭据 ⇒ 401（源包是租户内容，不是公开资料）", async () => {
+  it("没有凭据 ⇒ 401（模板是租户内容，不是公开资料）", async () => {
     expect((await call("/api/site/template")).status).toBe(401);
   });
 
@@ -134,21 +163,5 @@ describe("GET /api/site/template", () => {
       envOf(),
     );
     expect(res.status).toBe(405);
-  });
-});
-
-describe("POST /api/site/deliveries（墓碑）", () => {
-  it("410 + 指向 /publish：交付已经并入发布", async () => {
-    const res = await handle(
-      new Request("https://crm.test/api/site/deliveries", {
-        method: "POST",
-        headers: { authorization: `Bearer ${await token()}`, "content-type": "application/json" },
-        body: "{}",
-      }),
-      envOf(),
-    );
-    expect(res.status).toBe(410);
-    const body = (await res.json()) as { error: string };
-    expect(body.error).toBe("site_deliveries_gone");
   });
 });

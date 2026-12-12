@@ -1,9 +1,9 @@
 /**
  * 后台「站点」页的发布语义（Contract 14）：
  *
- *   1. **后台发布默认用"最近一次发布的那份源包"** —— 租户在 studio 里发过就用它，
- *      从没发过就用部署自带的种子。绝不"退回公共模板把租户的页面抹掉"。
- *   2. 状态里要能看见线上是哪一版（`active`）以及源包从哪来（`sourceFrom`）。
+ *   1. **后台发布默认用"最近一次发布的那份模板"** —— 租户在 studio 里发过就用它，
+ *      从没发过就用部署自带的默认模板。绝不"退回公共模板把租户的页面抹掉"。
+ *   2. 状态里要能看见线上是哪一版（`active`）以及模板从哪来（`templateFrom`）。
  *   3. **回滚只切指针**，不产生新版本；但必须留下审计行。
  *
  * 这里跑真 D1 / 真 R2 / 真 cookie：`/api/admin/*` 的正确性藏在路由与鉴权里。
@@ -14,17 +14,17 @@ import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { env as testEnv } from "./apply-migrations";
 import { ENGINE_ID } from "../../src/site/engine.generated";
 import { SITE_CONTRACT } from "../../src/site/meta";
-import { artifactShaOf } from "../../src/site/deliver";
+import { artifactShaOf } from "../../src/site/template-ingest";
 import { activeKey, readPointer } from "../../src/site/publish";
 import { buildScope, readSiteSettings } from "../../src/site/settings";
 import { issueSiteAccess } from "../../src/site/access";
-import { seedFiles, seedSha } from "../../src/site/source";
+import { defaultTemplateFiles, defaultTemplateSha } from "../../src/site/template-store";
 
 const BASE = "https://crm.test";
 const TENANT = "0";
 const CSRF = { "x-crm-request": "1" };
 
-/** dev 种子里那个管理员口令的哈希（`ops@example.com` / `crm-admin-2026`） */
+/** dev 默认模板里那个管理员口令的哈希（`ops@example.com` / `crm-admin-2026`） */
 const DEV_PASSWORD_HASH =
   "pbkdf2$sha256$50000$Y2xldmVydnBuLWRldi1zYQ$pNN_GLa4DQySXqMVpf9UB8ETxhsV6Z64uKaqiB190Mo";
 
@@ -125,51 +125,51 @@ beforeEach(async () => {
 });
 
 describe("后台站点状态", () => {
-  it("没发布过 ⇒ active 为 null，源包来自种子", async () => {
+  it("没发布过 ⇒ active 为 null，模板来自默认模板", async () => {
     const res = await call("/api/admin/site");
-    const body = (await res.json()) as { active: number | null; sourceFrom: string; releases: unknown[] };
+    const body = (await res.json()) as { active: number | null; templateFrom: string; releases: unknown[] };
     expect(body.active).toBeNull();
-    expect(body.sourceFrom).toBe("seed");
+    expect(body.templateFrom).toBe("default");
     expect(body.releases).toEqual([]);
   });
 
-  it("发布过 ⇒ active 与发布记录一致，且血缘里带种子指纹", async () => {
+  it("发布过 ⇒ active 与发布记录一致，且血缘里带默认模板指纹", async () => {
     await publishViaStudio();
     const res = await call("/api/admin/site");
     const body = (await res.json()) as {
       active: number | null;
-      sourceFrom: string;
-      releases: { seq: number; source_sha: string; artifact_sha: string }[];
+      templateFrom: string;
+      releases: { seq: number; template_sha: string; artifact_sha: string }[];
     };
     expect(body.active).toBe(1);
-    expect(body.sourceFrom).toBe("release:v1");
+    expect(body.templateFrom).toBe("release:v1");
     expect(body.releases[0]!.seq).toBe(1);
-    expect(body.releases[0]!.source_sha).toMatch(/^sha256:[0-9a-f]{64}$/);
+    expect(body.releases[0]!.template_sha).toMatch(/^sha256:[0-9a-f]{64}$/);
     expect(body.releases[0]!.artifact_sha).toMatch(/^sha256:[0-9a-f]{64}$/);
 
-    const row = await testEnv.DB.prepare("SELECT seed_sha FROM site_releases WHERE seq = 1").first<{
-      seed_sha: string;
+    const row = await testEnv.DB.prepare("SELECT default_template_sha FROM site_releases WHERE seq = 1").first<{
+      default_template_sha: string;
     }>();
-    expect(row?.seed_sha).toBe(await seedSha());
+    expect(row?.default_template_sha).toBe(await defaultTemplateSha());
   });
 });
 
 describe("后台发布", () => {
   /**
-   * **种子不是可发布的内容**（2026-11-18 定）：它只是设计器里的起点。
+   * **默认模板不是可发布的内容**（2026-11-18 定）：它只是设计器里的起点。
    * 后台点「发布站点」只能重发**租户设计过的模板**；没有模板就明确拒绝，
    * 让新站点必须走「打开设计器 → 发布」这一步。
    */
   /**
-   * **设计器不受"种子不发布"的限制**：studio 发布前会先交付一份租户源包
-   * （`tpl/<sha>/`）。哪怕一个字都没改（内容与种子逐字节相同、sha 也相同），
-   * 那也是一份签收过的源包 —— 拦它等于"必须先随便改一个字才能发布第一版"。
+   * **设计器不受"默认模板不发布"的限制**：studio 发布前会先发布一份租户模板
+   * （`tpl/<sha>/`）。哪怕一个字都没改（内容与默认模板逐字节相同、sha 也相同），
+   * 那也是一份签收过的模板 —— 拦它等于"必须先随便改一个字才能发布第一版"。
    */
-  it("设计器发一份**与种子逐字节相同**的源包 ⇒ 允许（有源包就不算起点模板）", async () => {
-    // 把种子原样交付一份（模拟"打开设计器立刻发布"）
-    const seed = await seedSha();
-    const prefix = `tpl/${seed.replace(/^sha256:/, "")}/`;
-    for (const f of seedFiles()) {
+  it("设计器发一份**与默认模板逐字节相同**的模板 ⇒ 允许（有模板就不算起点模板）", async () => {
+    // 把默认模板原样发布一份（模拟"打开设计器立刻发布"）
+    const defaultSha = await defaultTemplateSha();
+    const prefix = `tpl/${defaultSha.replace(/^sha256:/, "")}/`;
+    for (const f of defaultTemplateFiles()) {
       const body = typeof f.body === "string" ? f.body : new Uint8Array(f.body);
       await SITES.put(`${prefix}${f.path}`, body as never);
     }
@@ -179,14 +179,14 @@ describe("后台发布", () => {
       new Request(`${BASE}/api/site/publish`, {
         method: "POST",
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-        body: JSON.stringify({ trigger: "studio", source_sha: seed }),
+        body: JSON.stringify({ trigger: "studio", template_sha: defaultSha }),
       }),
     );
-    expect(res.status, "有租户源包就允许发布").toBe(200);
+    expect(res.status, "有租户模板就允许发布").toBe(200);
     expect(await readPointer(testEnv, TENANT)).not.toBeNull();
   });
 
-  it("从没发布过（只有种子）⇒ 拒绝，不写产物、不切指针", async () => {
+  it("从没发布过（只有默认模板）⇒ 拒绝，不写产物、不切指针", async () => {
     const res = await call("/api/admin/site/publish", { method: "POST", body: {} });
     expect(res.status).toBe(409);
     const body = (await res.json()) as { error: string; message: string };
@@ -196,11 +196,11 @@ describe("后台发布", () => {
     expect(await releaseCount()).toBe(0);
   });
 
-  it("studio 发过之后，后台再发用的仍是**租户那份源包**（不退回种子）", async () => {
+  it("studio 发过之后，后台再发用的仍是**租户那份模板**（不退回默认模板）", async () => {
     await publishViaStudio();
     const res = await call("/api/admin/site/publish", { method: "POST", body: {} });
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { version: number; sourceSha: string; artifactSha: string };
+    const body = (await res.json()) as { version: number; templateSha: string; artifactSha: string };
     expect(body.version).toBe(2);
 
     // 产物按内容寻址：key 用这次发布返回的 artifactSha
@@ -217,22 +217,22 @@ describe("回滚", () => {
 
     const res = await call("/api/admin/site/rollback", { method: "POST", body: { version: 1 } });
     expect(res.status).toBe(200);
-    expect(await readPointer(testEnv, TENANT)).toMatchObject({ templateSeq: 1 });
+    expect(await readPointer(testEnv, TENANT)).toMatchObject({ releaseSeq: 1 });
 
     const count = await testEnv.DB.prepare("SELECT COUNT(*) AS c FROM site_releases").first<{ c: number }>();
     expect(count?.c).toBe(2); // 没有新增
 
     const log = await testEnv.DB.prepare(
-      "SELECT from_n, to_n, reason FROM site_pointer_log ORDER BY id DESC LIMIT 1",
-    ).first<{ from_n: number; to_n: number; reason: string }>();
-    expect(log).toMatchObject({ from_n: 2, to_n: 1, reason: "rollback" });
+      "SELECT from_seq, to_seq, reason FROM site_pointer_log ORDER BY id DESC LIMIT 1",
+    ).first<{ from_seq: number; to_seq: number; reason: string }>();
+    expect(log).toMatchObject({ from_seq: 2, to_seq: 1, reason: "rollback" });
   });
 
   it("不存在的版本 ⇒ 404，指针不动", async () => {
     await publishViaStudio();
     const res = await call("/api/admin/site/rollback", { method: "POST", body: { version: 99 } });
     expect(res.status).toBe(404);
-    expect(await readPointer(testEnv, TENANT)).toMatchObject({ templateSeq: 1 });
+    expect(await readPointer(testEnv, TENANT)).toMatchObject({ releaseSeq: 1 });
   });
 });
 
@@ -296,7 +296,7 @@ describe("烘焙 ≠ 发布", () => {
     expect(body.live!.artifactSha).not.toBe(before!.artifactSha);
 
     const after = await readPointer(testEnv, TENANT);
-    expect(after).toMatchObject({ templateSeq: 1, settingsRev: 1 });
+    expect(after).toMatchObject({ releaseSeq: 1, settingsRev: 1 });
     expect(after!.artifactSha).toBe(body.live!.artifactSha);
 
     // 版本表一行没多
@@ -333,7 +333,7 @@ describe("烘焙 ≠ 发布", () => {
     expect(res.status).toBe(200);
 
     const pointer = await readPointer(testEnv, TENANT);
-    expect(pointer).toMatchObject({ templateSeq: 1 });
+    expect(pointer).toMatchObject({ releaseSeq: 1 });
     // 回滚也**不产生新版本**
     expect(await releaseCount()).toBe(2);
 

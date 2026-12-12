@@ -311,15 +311,15 @@ export default function Site() {
   const active = state?.active ?? null;
   /**
    * **后台只能"重发"已经存在的设计**（`active` = 线上那一版设计）。没有就是
-   * "从没在设计器里发布过"—— 此时后台不允许发布：种子只是设计器里的起点，
+   * "从没在设计器里发布过"—— 此时后台不允许发布：默认模板只是设计器里的起点，
    * 发上去也只是一份通用模板，不是租户的站。新站点必须走设计器。
    */
   const canPublish = active !== null;
   const releases = state?.releases ?? [];
   const published = releases.find((v) => v.seq === active) ?? null;
   const live = state?.live ?? null;
-  /** 源包从哪来：`release:vN` = 设计器交付的那一版；`seed` = 还没发布过 */
-  const sourceFrom = state?.sourceFrom ?? '';
+  /** 模板从哪来：`release:vN` = 设计器发布的那一版；`default` = 还没发布过 */
+  const templateFrom = state?.templateFrom ?? '';
 
   const columns = [
     {
@@ -427,7 +427,7 @@ export default function Site() {
           type="info"
           showIcon
           message="还没有站点：先在设计器里发布第一版"
-          description="后台的「发布站点」只负责重发你在设计器里做过的站点。种子（起点模板）不会直接上线 —— 点右上角「打开设计器」改一版并发布，之后这里才有东西可发。"
+          description="后台的「发布站点」只负责重发你在设计器里做过的站点。默认模板不会直接上线 —— 点右上角「打开设计器」改一版并发布，之后这里才有东西可发。"
         />
       )}
 
@@ -465,10 +465,10 @@ export default function Site() {
       >
         <Descriptions column={1} size="small">
           <Descriptions.Item label="内容来源">
-            {sourceFrom === "seed"
-              ? "起点模板（还没在设计器里发布过）"
-              : sourceFrom
-                ? `设计器交付的第 ${sourceFrom.replace("release:v", "")} 版`
+            {templateFrom === "default"
+              ? "默认模板（还没在设计器里发布过）"
+              : templateFrom
+                ? `设计器发布的第 ${templateFrom.replace("release:v", "")} 版`
                 : "—"}
           </Descriptions.Item>
           <Descriptions.Item label="线上产物">
@@ -537,7 +537,7 @@ export default function Site() {
         </Typography.Paragraph>
       ) : (
         <Typography.Paragraph type="secondary">
-          站点还没发布过：保存设置<strong>不会上线</strong>（种子不发布）。请先在设计器里发布第一版。
+          站点还没发布过：保存设置<strong>不会上线</strong>（默认模板不直接发布）。请先在设计器里发布第一版。
         </Typography.Paragraph>
       )}
       <Form

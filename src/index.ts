@@ -28,18 +28,18 @@ import { CHECK_ID, CHECK_SOURCE } from "./site/check.meta.generated";
 import { GUIDANCE_ID, GUIDANCE_MD } from "./site/guidance";
 import { SDK_JS, SDK_VERSION } from "./site/sdk";
 import { buildScope, readSiteSettings, saveSiteSettings } from "./site/settings";
-import { siteSourceOf } from "./site/template-source";
-import { deliverSite, type DeliveryInput } from "./site/deliver";
+import { templateOf } from "./site/templates";
+import { ingestTemplate, type TemplateInput } from "./site/template-ingest";
 import { sampleDataOf, sampleRawOf } from "./site/sample";
 import { ALLOWED_EXT } from "./site/bake";
 import { latestRelease, publishSite, reprintSite } from "./site/publish";
 import { SITE_LIMITS } from "./site/limits";
 import {
-  checkSourcePath,
+  checkTemplatePath,
   contentTypeOfPath,
-  storeSource,
-} from "./site/source";
-import { checkUploadId, stagingKey, stagingPrefix } from "./site/deliver";
+  storeTemplate,
+} from "./site/template-store";
+import { checkUploadId, stagingKey, stagingPrefix } from "./site/template-ingest";
 import { handleStudioTicket } from "./site/studio-ticket";
 import { retryProvisioning } from "./platform/provision";
 import { runSettlement } from "./subscriptions/store";
@@ -360,7 +360,7 @@ export default {
           }
           const saved = result.settings;
           /**
-           * **保存设置 = 自动重烘焙**（契约 §0.1 / D3）：设计版本不动，只换线上产物，
+           * **保存设置 = 自动重烘焙**（契约 §0.1 / D3）：发布版本不动，只换线上产物，
            * 所以设计器不需要再按一次"发布"。烘焙失败要如实回 —— 设置存了、线上没换。
            */
           const baked = await reprintSite(env, scoped.tenantId, {
@@ -386,36 +386,27 @@ export default {
       }
 
       /**
-       * studio 用：拉当前模板（租户有则租户的，否则公共模板）。
+       * studio 用：拉一份模板（最近一次发布的模板，或部署自带的默认模板）。
        *
-       * 与设置同一条凭据；`sha` 用交付时**同一个算法**算 —— 对齐只看 sha
-       * （契约 §7.3），版本号不是内容。
+       * 与设置同一条凭据；`sha` 用发布时**同一个算法**算 —— 对齐只看 sha，
+       * 版本号是发布记录的事（契约 §1）。
        */
       if (url.pathname === "/api/site/template") {
         if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405);
         const access = await verifySiteAccess(request, env, scoped.tenantId);
         if (!access) return json({ error: "site_access_invalid" }, 401);
-        const tpl = await siteSourceOf(env, scoped.tenantId);
-        if (!tpl) return json({ error: "site_source_missing", message: "源包读取失败" }, 404);
+        const rawFrom = url.searchParams.get("from");
+        const from = rawFrom === "default" || rawFrom === "release" ? rawFrom : null;
+        if (rawFrom !== null && from === null) {
+          return json({ error: "site_from_invalid", message: "from 只能是 default / release" }, 400);
+        }
+        const tpl = await templateOf(env, scoped.tenantId, from ? { from } : {});
+        if (!tpl) return json({ error: "site_template_missing", message: "模板读取失败" }, 404);
         return json(tpl);
       }
 
       /**
-       * 交付已经并入发布（Contract 14，契约 §0.1.5）：这里是显式的墓碑，
-       * 让还在调老端点的脚本立刻看到原因，而不是静默 404。
-       */
-      if (url.pathname === "/api/site/deliveries") {
-        return json(
-          {
-            error: "site_deliveries_gone",
-            message: "交付已并入 POST /api/site/publish：把源文件直接交给它，一次完成",
-          },
-          410,
-        );
-      }
-
-      /**
-       * 发布（契约 §6.4）：**只有这一份实现**。studio 只能"发起"，渲染、写产物、切指针
+       * 发布（契约 §5）：**只有这一份实现**。studio 只能"发起"，渲染、写产物、切指针
        * 全在这里；它没有云凭据，也不该有。
        *
        * `apiBase` 用**本请求的 origin**：站点与 CRM 不同域，发上去之后没人能改它。
@@ -437,20 +428,20 @@ export default {
 
         /**
          * 两条路：
-         *  - 带了 `files` = studio 交源文件（**唯一一次跨服务写**，先入库再发布）；
-         *  - 没带 = 只改数据后重发（用最近一次发布的那份源包，或种子）。
+         *  - 带了 `files` = studio 交模板文件（**唯一一次跨服务写**，先入库再发布）；
+         *  - 没带 = 只改数据后重发（用最近一次发布的那份模板，或默认模板）。
          */
-        let sourceSha = typeof body.source_sha === "string" ? body.source_sha : undefined;
+        let templateSha = typeof body.template_sha === "string" ? body.template_sha : undefined;
         if (files) {
           const manifest = (body.manifest ?? {}) as Record<string, unknown>;
-          const ingested = await deliverSite(env, scoped.tenantId, {
+          const ingested = await ingestTemplate(env, scoped.tenantId, {
             uploadId: typeof body.upload === "string" ? body.upload : undefined,
             manifest: {
               ...manifest,
-              // 源文件直接交上来时，manifest 只剩"引擎 / 契约 / 签收 / 预览指纹"四件事
+              // 模板文件直接交上来时，manifest 只剩"引擎 / 契约 / 签收 / 预览指纹"四件事
               package: 1,
-            } as DeliveryInput["manifest"],
-            files: files as DeliveryInput["files"],
+            } as TemplateInput["manifest"],
+            files: files as TemplateInput["files"],
           });
           if (!ingested.ok) {
             return json(
@@ -458,14 +449,14 @@ export default {
               ingested.status,
             );
           }
-          sourceSha = ingested.sha;
-        } else if (!sourceSha) {
+          templateSha = ingested.sha;
+        } else if (!templateSha) {
           const latest = await latestRelease(env, scoped.tenantId);
-          sourceSha = latest?.sourceSha;
+          templateSha = latest?.templateSha;
         }
 
         const published = await publishSite(env, scoped.tenantId, {
-          sourceSha,
+          templateSha,
           trigger,
           actor: trigger === "crm" ? "crm" : "studio",
           idemKey: typeof body.idem_key === "string" ? body.idem_key : undefined,
@@ -475,7 +466,7 @@ export default {
           const status =
             published.code === "version_conflict"
               ? 409
-              : published.code === "source_missing"
+              : published.code === "template_missing"
                 ? 404
                 : 422;
           return json(
@@ -504,9 +495,9 @@ export default {
            * 后台，不是租户的网站，做成链接就是把租户导到错的地方。
            */
           public_url: siteUrlOf(env, request),
-          source_sha: published.sourceSha,
+          template_sha: published.templateSha,
           artifact_sha: published.artifactSha,
-          seed_sha: published.seedSha,
+          default_template_sha: published.defaultTemplateSha,
           files: published.files,
           bytes: published.bytes,
           idempotent: published.idempotent,
@@ -538,7 +529,7 @@ export default {
         if (badUpload) return json({ error: "site_upload_invalid", message: badUpload }, 400);
 
         const path = url.searchParams.get("path") ?? "";
-        const badPath = checkSourcePath(path);
+        const badPath = checkTemplatePath(path);
         if (badPath) return json({ error: "site_path_rejected", message: badPath }, 400);
         const ext = path.slice(path.lastIndexOf(".") + 1).toLowerCase();
         if (!ALLOWED_EXT.has(ext)) {

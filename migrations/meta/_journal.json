@@ -64,6 +64,13 @@
       "when": 1795750000000,
       "tag": "0008_gift_two_modes",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1797041072395,
+      "tag": "0009_template_vocab",
+      "breakpoints": true
     }
   ]
 }

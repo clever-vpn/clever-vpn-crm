@@ -68,7 +68,7 @@ export function runL0(
   for (const msg of checkFiles(list, limits, blobs)) {
     issues.push({ code: 'file_rule', severity: 'hard', message: msg });
   }
-  // 1.5 必须有 index.html：CRM 交付（`site_gate_hard_failed`）与发布都会因此拒收。
+  // 1.5 必须有 index.html：CRM 发布（`site_gate_hard_failed`）与发布都会因此拒收。
   // 写在这里而不是只留在 CRM，是因为模型自查也跑这一道 —— 两边给同一个结论。
   if (!Object.keys(files).includes('index.html')) {
     issues.push({

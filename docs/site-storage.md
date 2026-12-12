@@ -1,6 +1,6 @@
 # 站点存储布局（R2 + KV）
 
-Last updated: 2026-11-18
+Last updated: 2026-12-12
 Status: `as-built`（本仓内部实现说明，**不是跨仓契约**）
 
 > 写这份东西的是 `src/site/publish.ts`，读它的是 `workers/site/src/index.ts`
@@ -16,49 +16,47 @@ Status: `as-built`（本仓内部实现说明，**不是跨仓契约**）
 共用同一个桶）。
 
 ```
-g/templates/<模板>/<版本>/…           全局模板（公共模板），一份，所有租户共享
-tpl/<sha256>/…                        租户模板包的**内容寻址**存储（studio 交付）
-  files/<包内路径>                    包里的静态文件
-  manifest.json                       包清单（契约 site-studio.md §4.1）
-art/<artifact_sha>/…                产物，**内容寻址**（渲染后的全部文件 + 素材 + _crm/*）
+tpl/<template_sha>/…      模板的**内容寻址**存储（studio 发布时交上来）
+  files/<包内路径>        模板里的静态文件（html/css/js/图片）
+art/<artifact_sha>/…      渲染产物，**内容寻址**（渲染后的全部文件 + 素材 + _crm/*）
 ```
 
-- **起点（种子）**是 `site-template/` 编译进 Worker 的 `src/site/seed.generated.ts`
-   （`npm run seed:gen` / `seed:check`），**不经过 R2**：它只在"这个租户还没有源包"时
-   被读一次。`g/templates/` 与 `npm run site:template:upload` 是 Contract 14 之前的
-   遗留路径，已不被读取。
-- **产物**由**烘焙**写入 `art/<artifact_sha>/`（内容寻址）：把源包整体渲染一遍再写，
+- **默认模板**是 `site-template/` 编译进 Worker 的 `src/site/default-template.generated.ts`
+  （`npm run template:gen` / `template:check`），**不经过 R2**：它只在"这个租户还没有
+  发布过模板"时被读一次。
+- **模板**由 `storeTemplate()` 写入 `tpl/<template_sha>/files/`。它是渲染的输入；
+  草稿是它的一份工作副本，发布记录里的 `template_sha` 是它的快照。
+- **产物**由**烘焙**写入 `art/<artifact_sha>/`（内容寻址）：把模板整体渲染一遍再写，
   写的时候做两件事（**只在烘焙时做，运行时不改**）：
   - 写三个平台文件 `_crm/{config,sdk,return.html}`（`config.js` 里是本次烘焙的
-    `window.CRM_API_BASE`；源包里**没有** `_crm/`，出现了 L0 直接拒）
+    `window.CRM_API_BASE`；模板里**没有** `_crm/`，出现了 L0 直接拒）
   - 所有文本产物做 `{{site.*}}` 占位符替换（品牌设置，见下）
 - **产物不可变**：目录名就是整版内容的 sha，写完就不再改（同内容只占一份，不同内容
   绝不同目录）。发布、保存设置、回滚**都只是重新烘焙 + 换指针**，没有"原地覆盖"。
 
-### 1.1 `tpl/<sha>/`：模板版本（内容寻址）
+### 1.1 `tpl/<template_sha>/`：模板（内容寻址，不是版本）
 
-studio 交付的模板包走这一层，与 `g/templates/` 的区别是**键不是版本号而是内容 sha**：
+studio 发布时交上来的模板走这一层。**键不是版本号，而是内容 sha**：
 
-| | `g/templates/basic/v1/` | `tpl/<sha>/` |
+| | `tpl/<template_sha>/` | `site_releases.seq` |
 |---|---|---|
-| 谁写 | `npm run site:template:upload`（我们，手工） | `storeTemplate()`（studio 交付） |
-| 键 | 模板名 + 版本 | **内容 sha256** |
-| 语义 | 公共模板，所有租户共享 | 一份内容；租户的 `v7` 只是它的别名 |
+| 是什么 | 一份模板文件集的内容地址 | 发布记录（vN） |
+| 谁写 | `storeTemplate()`（studio 发布） | `publishSite()`（发布成功时插一行） |
+| 键 | **内容 sha256** | 租户内自增序号 |
+| 语义 | 同一份内容只占一份；可被多个发布记录引用 | **唯一的版本号** |
 
-三条纪律（`src/site/templates.ts`）：
+三条纪律（`src/site/template-store.ts`）：
 
-1. **内容寻址**：同内容 → 同 sha → 同前缀。两个租户交同样的包只占一份。
+1. **内容寻址**：同内容 → 同 sha → 同前缀。两个租户交同样的模板只占一份。
 2. **不可变**：写进去的 `tpl/<sha>/` 永不修改；改模板 = 新 sha = 新键。
-3. **幂等**：同内容重复交付返回已有版本号（`idempotent: true`），不新增行 —— 所以
-   sha 里不能有时间戳（契约 §4.3 的"确定性"就是为这条服务的）。
+3. **幂等**：同内容重复交返回已有 sha，不新增字节 —— 所以 sha 里不能有时间戳。
 
-版本号 `v<seq>` 与 `sha` 的关系记在 D1 的 `site_templates`（`tenant_id, seq,
-version, parent_sha, sha, engine, schema_version, files, bytes, created_by,
-created_at`），当前指针是 `site_settings.template_version`（与数据设置同表，一起
-做乐观锁）。
+**没有 `site_templates` / `template_version`**：模板本身没有版本；版本号只在
+`site_releases.seq`。一次发布记录引用一份 `template_sha`，二者是"版本 → 模板快照"
+的关系，不是"模板版本"。
 
-**交付 ≠ 上线**：`storeTemplate()` 只产生模板版本；上线仍然走 `publishSite()`
-（渲染 + 注入 SDK + 写 `sites/…` + 切 KV 指针）。
+**存模板 ≠ 上线**：`storeTemplate()` 只把模板写进 R2；上线仍然走 `publishSite()`
+（渲染 + 注入 SDK + 写 `art/…` + 切 KV 指针）。
 
 ## 2. KV：指针，只有一把
 
@@ -66,22 +64,23 @@ created_at`），当前指针是 `site_settings.template_version`（与数据设
 
 ```
 host:<hostname>        { tenant_id, slot, shard, status }   写：cf-api
-site:<tenant>:active   { template_seq, artifact_sha,         写：本仓发布 / 烘焙 / 回滚
+site:<tenant>:active   { release_seq, artifact_sha,         写：本仓发布 / 烘焙 / 回滚
                          baked_at, settings_rev }
 ```
 
 - `site-serve` 先读 `host:*` 拿到租户，再读 `site:*:active` 拿到 `artifact_sha`，
-  最后拼 R2 key `art/<artifact_sha>/<路径>`（`template_seq` 只用于展示与排障）。
-- **为什么是两个字段**：`template_seq` 回答"线上是哪一版设计"，`artifact_sha` 回答
-  "线上跑的是哪份字节"。换主色只换后者（不占版本号）；回滚设计只换前者 + 重烘焙。
+  最后拼 R2 key `art/<artifact_sha>/<路径>`（`release_seq` 只用于展示与排障）。
+- **为什么是两个字段**：`release_seq` 回答"线上是哪一次发布"，`artifact_sha` 回答
+  "线上跑的是哪份字节"。换主色只换后者（不占版本号）；回滚发布只换前者 + 重烘焙。
 - **键前缀即所有权**：本仓只写 `site:*`，绝不写 `host:*`（那是 cf-api 的）。
 - 指针缓存 5 秒 ⇒ 发布后最多 5 秒生效。
 
 ## 3. 版本号的权威在 D1，不在 KV
 
-`site_releases(tenant_id, seq, source_sha, artifact_sha, seed_sha, files, bytes, idem_key, created_by, created_at)`，
+`site_releases(tenant_id, seq, template_sha, artifact_sha, default_template_sha, files, bytes, idem_key, created_by, created_at)`，
 `seq` 在租户内唯一（发布记录 append-only）。
 
+- `default_template_sha` 是**发布时部署的默认模板**的内容指纹（血缘戳，不是父指针）。
 - `seq` 是 `MAX(seq)+1`，唯一索引挡住并发撞号（撞了就返回 `version_conflict`）
 - 回滚前校验"这个 `seq` 真实存在过"，防止指针指向从未发布的版本（那会 404 且难排查）
 - 保留策略未实现（契约 `site-studio.md` §9.3 定的是最近 30 版 + blob mark-and-sweep）

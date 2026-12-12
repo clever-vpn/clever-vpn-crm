@@ -141,7 +141,7 @@ export interface AuditEntry {
  */
 export interface SiteRelease {
   seq: number;
-  source_sha: string;
+  template_sha: string;
   artifact_sha: string;
   files: number;
   bytes: number;
@@ -157,8 +157,8 @@ export interface SiteLive {
 
 export interface SiteStateView {
   active: number | null;
-  /** 源包从哪来：`release:v7` = 线上那一版；`seed` = 还没在设计器里发布过 */
-  sourceFrom: string;
+  /** 模板从哪来：`release:v7` = 线上那一版；`default` = 还没在设计器里发布过 */
+  templateFrom: string;
   /**
    * 线上正在服务的**产物**（`art/<sha>/`）。设计与产物是两件事：保存设置只换产物、
    * 不换版本号（契约 `site-studio.md` §0.1.3）。
@@ -173,10 +173,10 @@ export interface SitePublishResult {
   version: number;
   files: number;
   bytes: number;
-  /** 这次发布的源包 / 渲染后的产物 / 血缘种子 */
-  sourceSha: string;
+  /** 这次发布的模板 / 渲染后的产物 / 发布时的默认模板 */
+  templateSha: string;
   artifactSha: string;
-  seedSha: string;
+  defaultTemplateSha: string;
   /** 同内容重复发布 ⇒ true（返回的是已有版本） */
   idempotent: boolean;
 }
