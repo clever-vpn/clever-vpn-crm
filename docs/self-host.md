@@ -12,9 +12,10 @@
 
 - Cloudflare 账号（免费即可）
 - 一个域名（可以稍后再配；先用 `*.workers.dev` 也能跑）
-- 一个 **cf-api 租户 API Token**（`cv_api_…`）——CRM 用它调平台接口。
-  **前提固定：所有部署（托管与自部署）都连我们的 cf-api 平台**；平台侧负责租户身份、
-  计量与对账，studio 也是靠它判租户（`verify-tenant`）。不接平台不是支持的一种部署方式。
+- 一个 **cf-api 租户 API Token**（`cv_api_…`）——**部署时不需要**，部署后在后台
+  「设置 → cf-api 对接」里填。没有它 CRM 核心（登录 / 客户 / 套餐 / 订单）仍可用，但
+  app-studio / site-studio、AI 配置助手、站点发布不可用；平台侧负责租户身份、计量与对账。
+  不接平台不是支持的一种部署方式。
 - 一个 **site-studio 地址**（`STUDIO_SITE_URL`）——**要做站点就必须接**（见下）
 
 > **站点功能需要 studio，自部署也一样。** studio 不区分自部署/托管：它只认
@@ -57,7 +58,8 @@ Variables（明文）：
 
 | 名称 | 必填 | 说明 |
 |---|---|---|
-| `CRM_TENANT_ID` | ✅ | 你在 cf-api 的租户 ID。**为空则 deploy 工作流整体跳过** |
+| `DEPLOY_ENABLED` | ✅ | 自托管的 fork 设 `true`；上游仓库不设，deploy 工作流跳过。它不是租户 id/token |
+| `CRM_TENANT_ID` | – | 可选 legacy override。新部署留空：保存 cf-api token 后点「测试」，CRM 会自动解析出租户 id |
 | `CLOUDFLARE_ACCOUNT_ID` | ✅ | Cloudflare 账号 ID |
 | `CF_API_BASE` | – | 默认 `https://api.clever-vpn.org`（我们的平台）。**部署前提就是接这个平台**；只有预发 / 灰度才改 |
 | `D1_NAME` | – | 默认 `clever-vpn-crm` |
@@ -118,10 +120,11 @@ Variables（明文）：
 2. 在该网关里加 **DeepSeek BYOK key**，别名用 `default`
    （binding 路径只读 `default` 别名）；
 3. 仓库 → Settings → Variables 设 `CLOUDFLARE_GATEWAY_ID` = 网关名；
-> **花钱前会读账户状态**：AI 动作前 CRM 会调 cf-api 的
-> `GET /api/v1/account/status`（用上面§2.6 那套 cf-api 对接的租户 token）。读不到或账户
-> 不是 `active` 时 AI 会被暂停（`403 ai_account_blocked` / `503 ai_gate_unreachable`），
-> 其余功能不受影响。
+> **AI 前会读账户状态 + 真实余额**：CRM 会调 cf-api 的
+> `GET /api/v1/account/status`（用上面「cf-api 对接」里保存的租户 token）。
+> 读不到、账户不是 `active`、或 `real_balance <= 0` 时 AI 会被暂停
+> （`403 ai_account_blocked` / `ai_insufficient_balance`、`503 ai_gate_unreachable`），
+> 其余功能不受影响。**没有保存 token 时 AI 也不可用**；token 是 AI 的前提，但不是部署的前提。
 
 4. 重新跑一次 deploy（`ai` binding 已在 `wrangler.jsonc`；deploy 会把
    `CLOUDFLARE_GATEWAY_ID` 渲染成你设的 Variable，不设就是空 = 不启用）。
@@ -133,13 +136,14 @@ Variables（明文）：
 
 | 键 | 值 |
 |---|---|
-| `tenant` | `CRM_TENANT_ID`（必须是 cf-api 的数字租户 ID；缺了/非数字则不开放） |
+| `tenant` | token 的 `/account/status` 解析出的 `accounts.id`（不再要求部署时 `CRM_TENANT_ID`） |
 | `product` | `crm` |
 | `task` | `gateway-mapping` |
 
-cf-api 按 AI Gateway 日志里的 `metadata.tenant` 聚合 AI 用量（契约 `usage.md` §9），
-所以这个键**不能省**。请求还带 `cf-aig-collect-log-payload: false`，网关日志不存
-prompt / response。
+**自托管的 AI 走你自己的 Cloudflare 账号/AI Gateway/BYOK**：cf-api 看不到这张网关的日志，
+所以**不会产生 `ai_charged`、不扣你的平台余额**；平台只按上面的账户状态/余额决定
+“能不能用”（ADR 0018）。托管 CRM/两个 studio 的 AI 才由 cf-api 按 `metadata.tenant`
+聚合计费。请求还带 `cf-aig-collect-log-payload: false`，网关日志不存 prompt / response。
 
 - 不配 `CLOUDFLARE_GATEWAY_ID` ⇒ 服务端 `ai_unavailable`，面板只显示「未配置」，
   模板导入/手填不受影响；
@@ -170,7 +174,7 @@ curl -s https://<worker>.workers.dev/health      # {"status":"ok"}
 curl -s https://<worker>.workers.dev/__version   # code/contract/tenant
 ```
 
-`tenant` 必须等于你在 cf-api 的租户 ID；不等于是 Variables 没生效。
+`tenant` 应等于 token 解析出的 cf-api 租户 ID；`null` = 还没保存 token/测试，或旧一次部署的地址。
 
 建管理员：打开 `https://<worker>.workers.dev/admin/`，用 `SETUP_TOKEN` + 邮箱 + 密码（≥12 位）
 创建唯一的管理员账号；之后可自行开启 TOTP 两步验证。若忘记密码/丢失 2FA，见
@@ -212,10 +216,10 @@ curl -s https://<worker>.workers.dev/__version   # code/contract/tenant
 
 | 现象 | 原因 |
 |---|---|
-| deploy 工作流一直 **skipped** | 没配 Variable `CRM_TENANT_ID`（空值即跳过） |
+| deploy 工作流一直 **skipped** | 没配 Variable `DEPLOY_ENABLED=true`（上游仓库不设，空值即跳过） |
 | `Authentication error` / `Authentication failed` | `CLOUDFLARE_API_TOKEN` 缺 **D1:Edit** 或 **Workers Scripts:Edit** |
 | `A worker with this name already exists` | `WORKER_NAME` 被别的项目占用；换一个名字 |
-| 部署成功但 `/__version` 里 `tenant` 是 `0` | Variables 没配或工作流用了旧 run；重新 Run workflow |
+| 部署成功但 `/__version` 里 `tenant` 为 `null` | 还没在「设置 → cf-api 对接」保存 token 并点「测试」；测试后自动解析，无需重跑部署 |
 | 业务接口 401 / 502 | Worker secrets 没写入（首次部署需再跑一次） |
 | 付款成功但订单一直「待落账」 | 后台**设置 → cf-api 对接**里没填 token，或 token 已删；填好后点「重试卡住的订单」 |
 | `D1_ERROR: no such table` | 首次请求还没触发迁移；访问一次 `/health` 之外的路径，或检查 D1 是否绑到了正确的 `database_id` |
@@ -230,7 +234,7 @@ CI 挂掉又急着上线时才这么干，事后请把参数补回 Variables，�
 ```bash
 npm ci
 npx wrangler d1 create clever-vpn-crm     # 已存在会报错，忽略
-D1_DATABASE_ID=<uuid> CRM_TENANT_ID=<id> node scripts/render-config.mjs
+D1_DATABASE_ID=<uuid> node scripts/render-config.mjs
 npx wrangler deploy --config wrangler.ci.jsonc
 printf '%s' "$APP_SECRET" | npx wrangler secret put APP_SECRET --config wrangler.ci.jsonc
 ```

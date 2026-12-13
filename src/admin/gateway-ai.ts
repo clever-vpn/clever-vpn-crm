@@ -6,12 +6,13 @@
  *   这里再做输入大小、每小时限流、审计，然后把**校验过的草稿**原样返回。
  *
  * 模型调用在 `src/payments/ai.ts`：AI binding → AI Gateway（默认 `studio`），厂商 key 在网关
- * BYOK；请求带 `metadata.tenant`（cf-api 计费键）与 `metadata.product=crm`。
+ * BYOK；`metadata.tenant` 取账户状态响应里的 `accounts.id`（托管时供 cf-api 计费；
+ * 自托管只进租户自己的网关日志），并带 `metadata.product=crm`。
  *
  * 不写库、不保存、不发布；审计不记文档正文，也不记模型原文。
  */
 
-import { AI_LIMITS, aiRuntime, generateAiDraft } from "../payments/ai";
+import { AI_LIMITS, aiReady, aiRuntime, generateAiDraft } from "../payments/ai";
 import { evaluateAiDraft } from "../payments/ai-gate";
 import { aiGateBlock, tenantStatusFor } from "../platform/tenant-status";
 
@@ -59,17 +60,16 @@ export async function handleAdminGatewayAi(
   request: Request,
   env: Env,
   actor: string,
-  tenantId: string,
+  _tenantId: string,
 ): Promise<Response | null> {
   const path = new URL(request.url).pathname.replace(/^\/api\/admin/, "");
   if (request.method !== "POST" || path !== "/gateways/ai-draft") return null;
 
-  const runtime = aiRuntime(env, tenantId);
-  if (!runtime) {
+  if (!aiReady(env)) {
     return fail(
       503,
       "ai_unavailable",
-      "AI 配置助手未启用：需要 AI binding、CLOUDFLARE_GATEWAY_ID（AI Gateway），且 CRM_TENANT_ID 是数字租户 ID",
+      "AI 配置助手未启用：需要 AI binding 与 CLOUDFLARE_GATEWAY_ID（AI Gateway）",
     );
   }
 
@@ -89,11 +89,30 @@ export async function handleAdminGatewayAi(
   }
 
   /**
-   * **花钱之前先看账户状态**（契约 `tenant-status.md`）：冻结 / 停用 / 注销 / 读不到
-   * 一律不发这次模型请求。只挡 AI —— 模板导入、手填、其余后台功能都不受影响。
+   * **AI 之前先看账户状态 + 真实余额**（契约 `tenant-status.md`）：冻结 / 停用 /
+   * 注销 / 欠费 / 读不到一律不发这次模型请求。只挡 AI —— 模板导入、手填、其余
+   * 后台功能都不受影响。
    */
-  const blocked = aiGateBlock(await tenantStatusFor(env));
+  const verdict = await tenantStatusFor(env);
+  const blocked = aiGateBlock(verdict);
   if (blocked) return fail(blocked.http, blocked.code, blocked.message);
+  if (verdict.status !== "active") {
+    return fail(
+      503,
+      "ai_gate_unreachable",
+      "暂时无法确认账户状态（cf-api 未配置或不可达），AI 配置助手已暂停。请先在设置中配置 cf-api 对接，稍后再试。",
+    );
+  }
+
+  // 租户 id 来自 token 的状态响应；自托管/托管都不再依赖 CRM_TENANT_ID
+  const runtime = aiRuntime(env, verdict.tenant);
+  if (!runtime) {
+    return fail(
+      503,
+      "ai_unavailable",
+      "AI 未就绪：模型路由不支持，请检查 CLOUDFLARE_AI_MODEL",
+    );
+  }
 
   // 调用 → 校验 → 失败把 errors 回灌重写（最多 AI_LIMITS.maxAttempts 次）
   const generation = await generateAiDraft(runtime, document);

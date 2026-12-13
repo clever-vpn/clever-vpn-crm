@@ -12,9 +12,10 @@
 # 注意：cf-api 的租户 token **不是** secret —— 部署后在后台「设置 → cf-api 对接」
 # 里填，加密存进本租户 D1（托管分片一个 Worker 服务多个租户，部署级 secret 在
 # 模型上就是错的）。
-#   Variables: CRM_TENANT_ID（必填；为空则本工作流整体跳过）
+#   Variables: DEPLOY_ENABLED（自托管的 fork 设 true；上游仓库不设，工作流跳过）
 #              CLOUDFLARE_ACCOUNT_ID
 #              D1_NAME / WORKER_NAME / CF_API_BASE（可选，有默认值）
+#              CRM_TENANT_ID（可选 legacy override；新部署留空，token 测试后自动解析）
 # 可选（AI 配置助手）：Variables CLOUDFLARE_GATEWAY_ID（如 studio；空 = 不开放）。
 #   厂商 key 由 AI Gateway 的 BYOK 注入，不是 GitHub secret；Worker 里没有任何厂商密钥。
 name: deploy
@@ -44,9 +45,10 @@ jobs:
       tag: ${{ inputs.tag || '' }}
 
   deploy:
-    # 上游仓库 / 未配置租户的 fork：直接跳过，不制造红叉
+    # 上游仓库：不设 DEPLOY_ENABLED，直接跳过，不制造红叉；
+    # 自托管 fork 设 DEPLOY_ENABLED=true 即可部署，不需要先知道 tenant id / token。
     needs: resolve
-    if: ${{ vars.CRM_TENANT_ID != '' }}
+    if: ${{ vars.DEPLOY_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -188,7 +190,11 @@ jobs:
             echo "## CRM 已部署"
             echo ""
             echo "- Worker: \`${WORKER_NAME}\`"
-            echo "- 租户: \`${CRM_TENANT_ID}\`"
+            if [ -n "${CRM_TENANT_ID:-}" ]; then
+              echo "- 租户: \`${CRM_TENANT_ID}\`（legacy override）"
+            else
+              echo "- 租户: 部署后在「设置 → cf-api 对接」填 token 并测试，自动解析"
+            fi
             echo "- 平台: ${CF_API_BASE}"
             if [ -n "$URL" ]; then
               echo "- URL: $URL"
@@ -203,7 +209,7 @@ jobs:
   publish:
     name: publish version
     needs: [resolve, deploy]
-    if: success() && vars.CRM_TENANT_ID != ''
+    if: success() && vars.DEPLOY_ENABLED == 'true'
     permissions:
       contents: write
     uses: ./.github/workflows/_release-publish.yml

@@ -41,6 +41,30 @@ describe("scopeToTenant · single（自部署）", () => {
     expect(scoped.slot).toBe(0);
   });
 
+  it("没有 CRM_TENANT_ID 时从 cf_api.tenant_id 解析（自托管无需部署时填 id）", async () => {
+    const db = {
+      prepare: () => ({ first: async () => ({ tenant_id: "7" }) }),
+    } as unknown as D1Database;
+    const scoped = await scopeToTenant(req("https://crm.example.com/"), { DB: db });
+    expect(scoped.tenantId).toBe("7");
+  });
+
+  it("env.CRM_TENANT_ID 作为 legacy override 优先于库里的值", async () => {
+    const db = {
+      prepare: () => ({ first: async () => ({ tenant_id: "7" }) }),
+    } as unknown as D1Database;
+    const scoped = await scopeToTenant(req("https://crm.example.com/"), { DB: db, CRM_TENANT_ID: "42" });
+    expect(scoped.tenantId).toBe("42");
+  });
+
+  it("库还没配 / 表不存在时 id 为空，不阻断核心 CRM", async () => {
+    const db = {
+      prepare: () => ({ first: async () => null }),
+    } as unknown as D1Database;
+    const scoped = await scopeToTenant(req("https://crm.example.com/"), { DB: db });
+    expect(scoped.tenantId).toBe("");
+  });
+
   it("没有 DB 绑定时给出明确错误，而不是运行期随机崩", async () => {
     await expect(scopeToTenant(req("https://crm.example.com/"), {})).rejects.toMatchObject({
       code: "not_configured",

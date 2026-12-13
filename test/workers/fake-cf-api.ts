@@ -35,7 +35,7 @@ export interface FakeCfApi {
    * 租户状态（`GET /api/v1/account/status`，契约 `tenant-status.md`）。
    * 默认 `active`；改成 `inactive` / `deleted` 或给 `failStatus` 就能钉住 AI 被挡的路径。
    */
-  tenantStatus: { status: "active" | "inactive" | "deleted"; inactive_reason: "frozen" | "expired" | null; failStatus: number | null };
+  tenantStatus: { status: "active" | "inactive" | "deleted"; inactive_reason: "frozen" | "expired" | null; real_balance: number; failStatus: number | null };
   /** 记录每次落账写的控制参数，便于断言"字节而不是 GB" */
   patches: { id: number; body: Record<string, unknown> }[];
   /**
@@ -62,6 +62,7 @@ export function installFakeCfApi(
   const tenantStatus: FakeCfApi["tenantStatus"] = {
     status: "active",
     inactive_reason: null,
+    real_balance: 84200,
     failStatus: null,
   };
   const patches: { id: number; body: Record<string, unknown> }[] = [];
@@ -91,6 +92,8 @@ export function installFakeCfApi(
         tenant: "42",
         status: tenantStatus.status,
         inactive_reason: tenantStatus.inactive_reason,
+        real_balance: tenantStatus.real_balance,
+        currency: "CNY",
         checked_at: new Date().toISOString(),
       });
     }

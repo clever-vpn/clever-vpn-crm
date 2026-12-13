@@ -102,7 +102,8 @@ http://localhost:5181/admin/
 
 - 客户、订单、套餐、支付网关、促销、设置等 **非域名** CRM 功能。
 - **AI 配置助手**：接口配置 → AI 面板 → 粘贴文档 → 生成 → 预览 → 应用。
-  默认走线上网关 `studio`（`metadata.tenant` 取 `CRM_TENANT_ID`，本地默认 `0`）；
+  默认走线上网关 `studio`。AI 前会读 cf-api `/account/status`，`metadata.tenant` 取
+  解析出的租户 id；本地没有 cf-api token 时 AI 会 fail closed（与托管一致）。
   换 `studio-dev` 可把开发消耗/日志与生产分开。
 - 本地 D1 存 CRM 自己的数据；cf-api 调用走线上。
 

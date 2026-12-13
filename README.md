@@ -35,13 +35,14 @@
 |---|---|---|
 | Secret | `CLOUDFLARE_API_TOKEN` | Workers Scripts:Edit + D1:Edit |
 | Secret | `APP_SECRET` | 随便一串 ≥32 长随机值，**唯一主密钥**：HMAC 一次性证明（退订链接 / mock 回调）+ AES-GCM 加密落库（网关密钥 / 商店凭据 / cf-api token）。换掉 = 已存的都要重填 |
-| Variable | `CRM_TENANT_ID` | 你在 cf-api 的租户 ID（**必填**，为空则跳过部署） |
+| Variable | `DEPLOY_ENABLED` | 自托管的 fork 设 `true`（上游仓库不设，工作流跳过） |
 | Variable | `CLOUDFLARE_ACCOUNT_ID` | Cloudflare 账号 ID |
+| Variable | `CRM_TENANT_ID` | 可选 legacy override；新部署留空，token 测试后自动解析 |
 | Variable | `D1_NAME` / `WORKER_NAME` / `CF_API_BASE` | 可选，有默认值 |
 
 3. Actions → **deploy** → Run workflow。首次会自动 `wrangler d1 create`，
    并用 `scripts/render-config.mjs` 把参数渲染进 `wrangler.ci.jsonc` 再部署。
-4. 打开输出的 `https://<worker>.workers.dev/__version` 核对 `tenant` / `code`。
+4. 打开输出的 `https://<worker>.workers.dev/__version` 核对 `code`；`tenant` 在后台保存 token 并测试后自动出现。
 5. 进后台 **设置 → cf-api 对接**，粘贴 cf-api 后台「API 访问」页新建的 token
    （加密存进你自己的 D1；填好后点「测试连接」）。
 

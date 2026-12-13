@@ -28,7 +28,33 @@ export interface HostMap {
 type MultiEnv = { HOSTS?: KVNamespace; ADMIN_ZONE?: string } & Record<string, unknown>;
 
 const HOST_TTL_MS = 60_000;
+const TENANT_ID_TTL_MS = 60_000;
 const memo = new Map<string, { value: HostMap | null; expires: number }>();
+/**
+ * single 模式下 `cf_api.tenant_id` 的 isolate 缓存。
+ *
+ * 只在解析到非空 id 时缓存：token 还没配/还没测时，每次请求都读一次，保证
+ * 后台“测试”后 `/__version` 与站点 key 立刻看到新 id；配好后 60s 才读一次。
+ */
+let tenantIdMemo = new WeakMap<D1Database, { value: string; expires: number }>();
+
+async function storedTenantId(db: D1Database | undefined): Promise<string> {
+  if (!db) return "";
+  const hit = tenantIdMemo.get(db);
+  if (hit && hit.expires > Date.now()) return hit.value;
+  let value = "";
+  try {
+    const row = await db
+      .prepare("SELECT tenant_id FROM cf_api WHERE id = 1")
+      .first<{ tenant_id?: string }>();
+    value = String(row?.tenant_id ?? "").trim();
+  } catch {
+    // 迁移还没跑 / 表不存在：当成“还没配 token”，不能影响核心 CRM
+    value = "";
+  }
+  if (value) tenantIdMemo.set(db, { value, expires: Date.now() + TENANT_ID_TTL_MS });
+  return value;
+}
 
 /** 只认一级 `<slug>.<ADMIN_ZONE>`（与 router 同一口径） */
 const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
@@ -98,7 +124,11 @@ export async function scopeToTenant(
         "MODE=single 但没有绑定 DB：请检查 wrangler 的 d1_databases",
       );
     }
-    return { env: env as Scoped["env"], tenantId: String(env.CRM_TENANT_ID ?? ""), slot: 0 };
+    // 自托管不再要求部署时填 CRM_TENANT_ID：优先 env（legacy override），
+    // 否则用 token 的 /account/status 解析并落在 cf_api.tenant_id 的值。
+    const fromEnv = String(env.CRM_TENANT_ID ?? "").trim();
+    const tenantId = fromEnv || (await storedTenantId(env.DB));
+    return { env: env as Scoped["env"], tenantId, slot: 0 };
   }
 
   if (!env.HOSTS) {
@@ -192,6 +222,7 @@ export function ensureConfig(env: Record<string, unknown>): ConfigCheck {
 /** 仅供测试：清掉 isolate 缓存 */
 export function __clearScopeCache(): void {
   memo.clear();
+  tenantIdMemo = new WeakMap();
 }
 
 /** 仅供测试：重置自检的一次性标记 */

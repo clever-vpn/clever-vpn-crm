@@ -236,9 +236,14 @@ function PlatformCard() {
     setBusy("test");
     setState({ kind: "idle", text: "" });
     try {
-      await api.testPlatform();
+      const res = await api.testPlatform();
       setView(await api.platform());
-      setState({ kind: "ok", text: "连通正常" });
+      const who = res.tenant ? `已识别租户 #${res.tenant}` : "连通正常";
+      const money =
+        typeof res.real_balance === "number"
+          ? ` · 真实余额 ${(res.real_balance / 100).toFixed(2)} ${res.currency || "CNY"}`
+          : "";
+      setState({ kind: "ok", text: `${who}${money}` });
     } catch (err) {
       setView(await api.platform().catch(() => null));
       setState({ kind: "error", text: errorText(err, "连接失败") });
@@ -289,7 +294,8 @@ function PlatformCard() {
       help={
         <>
           Token 加密保存在本租户 D1，换 token 不用重跑部署；明文只在创建时显示一次。
-          没有配置时支付仍可成功，但订单会停在「待落账」。
+          保存后点「测试连接」：会用 token 调 /account/status，解析出租户 id 和真实余额。
+          没有配置时支付仍可成功，但订单会停在「待落账」；AI 配置助手也会暂停。
         </>
       }
     >
@@ -335,6 +341,13 @@ function PlatformCard() {
 
       {state.kind !== "idle" && (
         <div className={`notice ${state.kind === "ok" ? "ok" : "error"}`}>{state.text}</div>
+      )}
+
+      {view?.tenant_id && (
+        <p className="hint" style={{ marginTop: 8 }}>
+          已识别租户：<strong>#{view.tenant_id}</strong>
+          （由 token 的账户状态接口解析；站点 key、AI 记账都用它）
+        </p>
       )}
 
       {(view?.verified_at || view?.last_error) && (

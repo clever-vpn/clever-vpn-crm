@@ -46,7 +46,8 @@ Variables（明文）：
 
 | 名称 | 必填 | 默认 | 说明 |
 |---|:--:|---|---|
-| `CRM_TENANT_ID` | ✓ | – | 你的 cf-api 租户 ID；**为空则部署工作流整体跳过** |
+| `DEPLOY_ENABLED` | ✓ | `true` | 让自托管 fork 的 deploy 跑起来；**不是租户 id/token** |
+| `CRM_TENANT_ID` | ✗ | – | 可选 legacy override；新部署留空，token 测试后自动解析 |
 | `CLOUDFLARE_ACCOUNT_ID` | ✓ | – | Cloudflare 账号 ID |
 | `CF_API_BASE` | ✗ | `https://api.clever-vpn.org` | 自建平台时改 |
 | `D1_NAME` | ✗ | `clever-vpn-crm` | D1 库名（可同时当实例名用） |
@@ -111,7 +112,7 @@ D1 控制台还有 Time Travel（Free 7 天 / Paid 30 天）可回滚。这一�
 
 | 现象 | 原因 / 处理 |
 |---|---|
-| 工作流一直 **skipped** | 没配 Variable `CRM_TENANT_ID`（空值即跳过） |
+| 工作流一直 **skipped** | 没配 Variable `DEPLOY_ENABLED=true`（上游仓库不设，空值即跳过） |
 | `Authentication error` / `Authentication failed` | `CLOUDFLARE_API_TOKEN` 缺 **D1:Edit** 或 **Workers Scripts:Edit** |
 | `A worker with this name already exists` | `WORKER_NAME` 被占；换名 |
 | `/__version` 里 `tenant` 是 `0` | Variables 没配，或看的是旧一次 run 的地址 |

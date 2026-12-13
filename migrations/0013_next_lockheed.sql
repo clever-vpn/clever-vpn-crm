@@ -1,0 +1,1 @@
+ALTER TABLE `cf_api` ADD `tenant_id` text DEFAULT '' NOT NULL;

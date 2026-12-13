@@ -242,6 +242,8 @@ export interface DomainsView {
 export interface PlatformCredsView {
   base_url: string;
   effective_base: string;
+  /** 由 token 的 /account/status 解析出的租户 id；空 = 还没测过 */
+  tenant_id: string;
   has_token: boolean;
   token_storage: "encrypted" | "plaintext" | "none";
   verified_at: string | null;
@@ -366,7 +368,11 @@ export const api = {
   /** `token` 不传 = 不改；传 `null` = 清空；换 token 才需要填 */
   savePlatform: (input: { base_url?: string; token?: string | null }) =>
     call<{ ok: true } & PlatformCredsView>("PUT", "/platform", input),
-  testPlatform: () => call<{ ok: true; status: number }>("POST", "/platform/test"),
+  testPlatform: () =>
+    call<{ ok: true; status: number; tenant?: string; real_balance?: number; currency?: string }>(
+      "POST",
+      "/platform/test",
+    ),
   retryProvisioning: () =>
     call<{ ok: true; retried: number; failed: number }>("POST", "/platform/provision"),
   /** 线路目录（只读直通 cf-api）：套餐设计器与客户「线路」弹窗共用 */

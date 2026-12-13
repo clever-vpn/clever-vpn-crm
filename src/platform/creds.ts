@@ -22,6 +22,7 @@ const CIPHER_PREFIX = "v1:";
 interface CredRow {
   base_url: string;
   token_enc: string;
+  tenant_id: string;
   verified_at: string | null;
   last_error: string | null;
 }
@@ -31,6 +32,8 @@ export interface PlatformCredsView {
   base_url: string;
   /** 生效的基址（含 env 回退） */
   effective_base: string;
+  /** 由 token 的 `/account/status` 解析出的租户 id；空 = 还没测过 */
+  tenant_id: string;
   has_token: boolean;
   /** 库里的密文形态：`encrypted` / `plaintext`（读到明文会自动升级）/ `none` */
   token_storage: "encrypted" | "plaintext" | "none";
@@ -61,7 +64,7 @@ function baseOf(env: Env, stored: string): string {
 
 async function readRow(env: Env): Promise<CredRow | null> {
   return env.DB.prepare(
-    `SELECT base_url, token_enc, verified_at, last_error FROM cf_api WHERE id = ?`,
+    `SELECT base_url, token_enc, tenant_id, verified_at, last_error FROM cf_api WHERE id = ?`,
   )
     .bind(ROW_ID)
     .first<CredRow>();
@@ -114,6 +117,7 @@ export async function readPlatformCreds(env: Env): Promise<PlatformCredsView> {
   return {
     base_url: (row?.base_url ?? "").trim(),
     effective_base: baseOf(env, row?.base_url ?? ""),
+    tenant_id: (row?.tenant_id ?? "").trim(),
     has_token: stored !== "",
     token_storage: stored === "" ? "none" : stored.startsWith(CIPHER_PREFIX) ? "encrypted" : "plaintext",
     verified_at: row?.verified_at ?? null,
@@ -171,6 +175,9 @@ export async function savePlatformCreds(
       }
       sets.push("token_enc = ?");
       binds.push(enc);
+      // 换了 token 就不知道新 token 属于哪个租户；等 /platform/test 重新解析
+      sets.push("tenant_id = ?");
+      binds.push("");
     } else {
       return { ok: false, code: "invalid_token", message: "token 不能是空串；要清空请用 null" };
     }
@@ -191,10 +198,12 @@ export async function savePlatformCreds(
 }
 
 /** 联通成功：记时间、清错误 */
-export async function markPlatformOk(env: Env): Promise<void> {
+export async function markPlatformOk(env: Env, tenantId: string): Promise<void> {
   const now = new Date().toISOString();
-  await env.DB.prepare(`UPDATE cf_api SET verified_at = ?, last_error = NULL, _updated_at = ? WHERE id = ?`)
-    .bind(now, now, ROW_ID)
+  await env.DB.prepare(
+    `UPDATE cf_api SET tenant_id = ?, verified_at = ?, last_error = NULL, _updated_at = ? WHERE id = ?`,
+  )
+    .bind(String(tenantId ?? "").trim(), now, now, ROW_ID)
     .run();
 }
 
