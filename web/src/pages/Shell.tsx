@@ -20,11 +20,9 @@ import {
   LogoutOutlined,
   InboxOutlined,
   MenuOutlined,
-  GlobalOutlined,
-  AppstoreAddOutlined,
-  LinkOutlined,
   SafetyCertificateOutlined,
   SettingOutlined,
+  TagsOutlined,
   TeamOutlined,
 } from "@ant-design/icons";
 import { api, type Me } from "../api";
@@ -77,8 +75,16 @@ interface NavItem {
 }
 
 /**
- * 侧栏：一级栏目少而稳；「营销」是一个分组，子项直接可点（一次点到位）。
- * 早期这里写死“只放六项”，现在已经放开 —— 以“用户能不能一步到达”为准。
+ * 侧栏：一级只放"每天点"的四项（概览 / 客户 / 订单 / 套餐），其余按动静分组成
+ * 营销 / 支付 / 产品 / 设置，子项直接可点（一次点到位）。
+ *
+ * **网站 / 应用 / 域名 为什么进「产品」二级**：它们是初始化后偶发使用的搭建动作，
+ * 不是日常业务；占着一级位置会把高频项挤下去（2026-12-13 定的口径）。
+ * 分组默认收起，当前页所在的分组会自动展开（见 `DEFAULT_OPEN_KEYS` 与 `Shell` 里的
+ * effect）—— 低频道入口不该让侧栏溢出，也不该让选中项藏起来。
+ *
+ * 图标：套餐用价签（`TagsOutlined`），因为「产品」分组占了 2×2 方格 —— 它和原来的
+ * 套餐图标看起来是一样的，零技术租户分不清。
  *
  * 路径**不带** `/admin` 前缀：面板入口就是 `/`（CRM 在自己的域名上，没必要多
  * 一层）。配了 `SITE_URL` 的自托管会挂在 `/admin` 下，由 `BASE` 统一拼接。
@@ -87,19 +93,7 @@ const NAV: NavItem[] = [
   { key: "/", href: "/", label: "概览", icon: <DashboardOutlined /> },
   { key: "/customers", href: "/customers", label: "客户", icon: <TeamOutlined /> },
   { key: "/orders", href: "/orders", label: "订单", icon: <FileTextOutlined /> },
-  { key: "/plans", href: "/plans", label: "套餐", icon: <AppstoreOutlined /> },
-  { key: "/site", href: "/site", label: "网站", icon: <GlobalOutlined /> },
-  { key: "/app", href: "/app", label: "应用", icon: <AppstoreAddOutlined /> },
-  { key: "/domains", href: "/domains", label: "域名", icon: <LinkOutlined /> },
-  {
-    key: "/payments",
-    label: "支付",
-    icon: <CreditCardOutlined />,
-    children: [
-      { key: "/payments/gateways", href: "/payments/gateways", label: "支付网关" },
-      { key: "/payments/stores", href: "/payments/stores", label: "商店渠道" },
-    ],
-  },
+  { key: "/plans", href: "/plans", label: "套餐", icon: <TagsOutlined /> },
   {
     key: "/marketing",
     label: "营销",
@@ -110,6 +104,25 @@ const NAV: NavItem[] = [
       { key: "/marketing/gifts", href: "/marketing/gifts", label: "礼包" },
       { key: "/marketing/referrals", href: "/marketing/referrals", label: "邀请返利" },
       { key: "/marketing/report", href: "/marketing/report", label: "营销报表" },
+    ],
+  },
+  {
+    key: "/payments",
+    label: "支付",
+    icon: <CreditCardOutlined />,
+    children: [
+      { key: "/payments/gateways", href: "/payments/gateways", label: "支付网关" },
+      { key: "/payments/stores", href: "/payments/stores", label: "商店渠道" },
+    ],
+  },
+  {
+    key: "/products",
+    label: "产品",
+    icon: <AppstoreOutlined />,
+    children: [
+      { key: "/site", href: "/site", label: "网站" },
+      { key: "/app", href: "/app", label: "应用" },
+      { key: "/domains", href: "/domains", label: "域名" },
     ],
   },
   {
@@ -139,8 +152,14 @@ const MENU_ITEMS = NAV.map((n) =>
     : { key: n.key, icon: n.icon, label: n.label },
 );
 
-/** 营销分组默认展开：分类存在的意义是“一眼看全”，不该先让人再点一次 */
-const DEFAULT_OPEN_KEYS = ["/marketing", "/payments", "/settings-group"];
+/**
+ * 默认展开「营销」「支付」：这两个是**每天会点**的二级入口，分类的意义是"一眼看全"。
+ *
+ * 「产品」「设置」默认收起（低频，且「设置」在头像菜单里已有直达入口）：四个分组
+ * 全展开是 21 行，侧栏在 900px 高的屏幕上会切掉最后几项。直接打开 `/app`、`/site`
+ * 这类深链接时，由 `Shell` 里的 effect 把所在分组展开 —— 选中项不能藏在收起的组里。
+ */
+const DEFAULT_OPEN_KEYS = ["/marketing", "/payments"];
 
 /**
  * 旧地址 → 新地址。支付拆成二级菜单后，早期收藏的 `/gateways` 仍要能打开，
@@ -214,10 +233,22 @@ export default function Shell({
   const [rawPath] = usePathname();
   const path = LEGACY_PATHS[rawPath] ?? rawPath;
   const [drawerOpen, setDrawerOpen] = useState(false);
+  /**
+   * 展开的分组是**受控**的：默认值之外要能跟着当前页走 —— 从书签 / studio 回面板
+   * 直接落到 `/app`、`/site` 时，「产品」必须自动展开，否则选中项看不见。
+   */
+  const [openKeys, setOpenKeys] = useState<string[]>(DEFAULT_OPEN_KEYS);
   // 不用 antd Grid.useBreakpoint：它内部的 responsive observer 在长页面/滚动条
   // 变化时会重复 dispatch，React 报 Maximum update depth。这里只要一个布尔值。
   const isMobile = useIsMobile();
   const { token } = antdTheme.useToken();
+  useEffect(() => {
+    const group = NAV.find((item) =>
+      item.children?.some((child) => path === child.href || path.startsWith(`${child.href}/`)),
+    );
+    if (!group) return;
+    setOpenKeys((keys) => (keys.includes(group.key) ? keys : [...keys, group.key]));
+  }, [path]);
   const gatewayRoute = parseGatewayRoute(path);
   const planRoute = parsePlanRoute(path);
   const promotionRoute = parsePromotionRoute(path);
@@ -340,7 +371,8 @@ export default function Shell({
                 theme="dark"
                 mode="inline"
                 selectedKeys={[current.key]}
-                defaultOpenKeys={DEFAULT_OPEN_KEYS}
+                openKeys={openKeys}
+                onOpenChange={setOpenKeys}
                 items={MENU_ITEMS}
                 onClick={({ key }) => navigate(key)}
                 style={{ borderInlineEnd: "none" }}
@@ -521,7 +553,8 @@ export default function Shell({
         <Menu
           mode="inline"
           selectedKeys={[current.key]}
-          defaultOpenKeys={DEFAULT_OPEN_KEYS}
+          openKeys={openKeys}
+          onOpenChange={setOpenKeys}
           items={MENU_ITEMS}
           onClick={({ key }) => {
             setDrawerOpen(false);

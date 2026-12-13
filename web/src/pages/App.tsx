@@ -13,6 +13,9 @@
  *   · 列表为空        → 只有「新建 App」（= 不带 repo 打开 studio，由 studio 引导授权）
  *   · 有 App          → 每行一个「打开」，带 repo 取票
  *   · 打开失败        → 说清是"没配地址"还是"studio 不可达"，不吞错误
+ *
+ * 「使用指南」弹窗（`AppGuide.tsx`）只回答一件事：跳到 GitHub 的那一页怎么点。
+ * 它是**文字入口，不是自动弹窗** —— 已经连好的租户不该每次进来都被拦一下。
  */
 import { useCallback, useEffect, useState } from "react";
 import {
@@ -29,6 +32,7 @@ import {
 import { AppstoreAddOutlined, ExportOutlined } from "@ant-design/icons";
 
 import { ApiError, api } from "../api";
+import AppGuideModal from "./AppGuide";
 
 interface BoundRepo {
   repo: string;
@@ -57,6 +61,7 @@ export default function AppPage() {
   const [repos, setRepos] = useState<BoundRepo[] | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [guideOpen, setGuideOpen] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -108,105 +113,134 @@ export default function AppPage() {
   }
 
   return (
-    <Space direction="vertical" size="large" style={{ width: "100%" }}>
-      <Card title="应用">
-        <Typography.Paragraph style={{ marginBottom: 8 }}>
-          每个 App 对应 GitHub 上的一个项目；一个 GitHub 账号/组织只放一个 App。
-          选一个打开设计器：文案、配色、页面都在那里改，改完点「发布」，安装包也会出现在设计器里。
-        </Typography.Paragraph>
-        <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
-          第一次使用只需用 GitHub 授权一次；已经安装过 App 的账号会直接复用，不会要求删除应用重装。
-        </Typography.Paragraph>
-      </Card>
+    <>
+      <Space direction="vertical" size="large" style={{ width: "100%" }}>
+        <Card
+          title="应用"
+          extra={
+            <Button type="link" onClick={() => setGuideOpen(true)}>
+              使用指南
+            </Button>
+          }
+        >
+          <Typography.Paragraph style={{ marginBottom: 8 }}>
+            每个 App 对应 GitHub 上的一个项目；一个 GitHub 账号/组织只放一个 App。
+            选一个打开设计器：文案、配色、页面都在那里改，改完点「发布」，安装包也会出现在设计器里。
+          </Typography.Paragraph>
+          <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
+            新建 App 需要绑定一个 GitHub 账号（免费）；点右上角「使用指南」看怎么装。
+          </Typography.Paragraph>
+        </Card>
 
-      {error ? <Alert type="warning" showIcon message={error} /> : null}
+        {error ? <Alert type="warning" showIcon message={error} /> : null}
 
-      <Card>
-        {repos === null ? (
-          <Typography.Text type="secondary">读取中…</Typography.Text>
-        ) : (
-          <>
-            {repos.length === 0 ? (
-              <Empty
-                image={Empty.PRESENTED_IMAGE_SIMPLE}
-                description={
-                  <span>
-                    还没有 App。
-                    <br />
-                    点下面的「新建 App」开始，设计器会检查你已安装的账号；没有可用账号时会引导安装。
-                  </span>
-                }
-              />
-            ) : (
-              <List
-                dataSource={repos}
-                renderItem={(item) => {
-                  const { owner, name } = splitRepo(item.repo);
-                  return (
-                    <List.Item
-                      actions={[
-                        <Button
-                          key="open"
-                          type="primary"
-                          icon={<ExportOutlined />}
-                          loading={busy === item.repo}
-                          onClick={() => open(item.repo)}
-                        >
-                          打开
-                        </Button>,
-                        <Popconfirm
-                          key="remove"
-                          title={`从面板移除「${name}」？`}
-                          description={
-                            <span>
-                              设计器里未发布的改动会保留；GitHub 上的项目不会被删除。
-                              之后可以随时重新连接。
+        <Card>
+          {repos === null ? (
+            <Typography.Text type="secondary">读取中…</Typography.Text>
+          ) : (
+            <>
+              {repos.length === 0 ? (
+                <Empty
+                  image={Empty.PRESENTED_IMAGE_SIMPLE}
+                  description={
+                    <span>
+                      还没有 App。
+                      <br />
+                      新建 App 需要绑定一个 GitHub 账号（免费）。
+                      <br />
+                      点下面「新建 App」开始；安装页怎么点，看
+                      <Button
+                        type="link"
+                        size="small"
+                        onClick={() => setGuideOpen(true)}
+                        style={{ padding: 0, height: "auto", fontSize: "inherit" }}
+                      >
+                        「使用指南」
+                      </Button>
+                      。
+                    </span>
+                  }
+                />
+              ) : (
+                <List
+                  dataSource={repos}
+                  renderItem={(item) => {
+                    const { owner, name } = splitRepo(item.repo);
+                    return (
+                      <List.Item
+                        actions={[
+                          <Button
+                            key="open"
+                            type="primary"
+                            icon={<ExportOutlined />}
+                            loading={busy === item.repo}
+                            onClick={() => open(item.repo)}
+                          >
+                            打开
+                          </Button>,
+                          <Popconfirm
+                            key="remove"
+                            title={`从面板移除「${name}」？`}
+                            description={
+                              <span>
+                                设计器里未发布的改动会保留；GitHub 上的项目不会被删除。
+                                之后可以随时重新连接。
+                              </span>
+                            }
+                            okText="移除"
+                            okButtonProps={{ danger: true }}
+                            cancelText="取消"
+                            onConfirm={() => remove(item.repo)}
+                          >
+                            <Button danger type="text" loading={busy === `remove:${item.repo}`}>
+                              移除
+                            </Button>
+                          </Popconfirm>,
+                        ]}
+                      >
+                        <List.Item.Meta
+                          title={
+                            <span title={item.repo}>
+                              <Typography.Text type="secondary">{owner} / </Typography.Text>
+                              <Typography.Text strong>{name}</Typography.Text>
                             </span>
                           }
-                          okText="移除"
-                          okButtonProps={{ danger: true }}
-                          cancelText="取消"
-                          onConfirm={() => remove(item.repo)}
-                        >
-                          <Button danger type="text" loading={busy === `remove:${item.repo}`}>
-                            移除
-                          </Button>
-                        </Popconfirm>,
-                      ]}
-                    >
-                      <List.Item.Meta
-                        title={
-                          <span title={item.repo}>
-                            <Typography.Text type="secondary">{owner} / </Typography.Text>
-                            <Typography.Text strong>{name}</Typography.Text>
-                          </span>
-                        }
-                        description={`最近使用：${fmtTime(item.last_used_at ?? item.bound_at)}`}
-                      />
-                    </List.Item>
-                  );
-                }}
-              />
-            )}
+                          description={`最近使用：${fmtTime(item.last_used_at ?? item.bound_at)}`}
+                        />
+                      </List.Item>
+                    );
+                  }}
+                />
+              )}
 
-            {/* 「新建」是列表的最后一行，和「打开」同一形态 —— 不是标题栏上的同级按钮 */}
-            <Button
-              type="dashed"
-              block
-              icon={<AppstoreAddOutlined />}
-              loading={busy === "new"}
-              onClick={() => open()}
-              style={{ marginTop: repos.length ? 8 : 16 }}
-            >
-              新建 App
-            </Button>
-          </>
-        )}
-      </Card>
+              {/* 「新建」是列表的最后一行，和「打开」同一形态 —— 不是标题栏上的同级按钮 */}
+              <Button
+                type="dashed"
+                block
+                icon={<AppstoreAddOutlined />}
+                loading={busy === "new"}
+                onClick={() => open()}
+                style={{ marginTop: repos.length ? 8 : 16 }}
+              >
+                新建 App
+              </Button>
+            </>
+          )}
+        </Card>
 
-      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-        如果打开后提示这个 App 的项目连不上（例如在 GitHub 上撤销过授权），按设计器里的提示重新连接即可。
-      </Typography.Text>
-    </Space>
+        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+          如果打开后提示这个 App 的项目连不上（例如在 GitHub 上撤销过授权），按设计器里的提示重新连接即可。
+        </Typography.Text>
+      </Space>
+
+      <AppGuideModal
+        open={guideOpen}
+        onClose={() => setGuideOpen(false)}
+        onStart={() => {
+          setGuideOpen(false);
+          void open();
+        }}
+      />
+    </>
   );
 }
