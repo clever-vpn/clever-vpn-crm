@@ -120,20 +120,23 @@
     SiteCrm.logout().then(function () { location.assign('index.html'); });
   });
 
+  /** 未登录/会话失效时的空态。跳不跳登录页由 SDK 的 data-auth 闸门决定，页面不自己跳。 */
+  function empty() {
+    renderMe({ subscription: {} });
+    renderOrders([]);
+  }
+
   function load() {
     return SiteCrm.me().then(function (me) {
-      if (!me) {
-        location.assign('login.html?next=account.html');
-        return;
-      }
+      if (!me) { empty(); return; }
       if ($('logout')) { $('logout').hidden = false; }
       renderMe(me);
       renderReferral(me.referral);
       return SiteCrm.orders({ limit: 20 }).then(renderOrders);
     }).catch(function (e) {
-      // 没登录（或会话过期）：直接去登录页，别停在一张空壳页上
+      // 没登录（或会话过期）时给空态；真正的“去登录页”由 data-auth 闸门执行
       if (e && (e.status === 401 || e.code === 'http_401' || e.code === 'unauthorized')) {
-        location.replace('login.html?next=account.html');
+        empty();
         return;
       }
       flash('err', '加载失败：' + (e.message || '请稍后重试'));

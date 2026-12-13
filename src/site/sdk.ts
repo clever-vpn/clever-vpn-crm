@@ -13,10 +13,11 @@
  */
 
 /**
+ * 2.1.0：新增 `<body data-auth>` 登录闸门（in/out/any）。
  * 2.0.0：展示字段（`cta`/`kindLabel`/`specs`）改由 CRM 给，SDK 只透传；
  * `methods` 删除（用 `method_options`）；`me()` 改为 `/me` + `/subscription` 组合。
  */
-export const SDK_VERSION = "2.0.0";
+export const SDK_VERSION = "2.1.0";
 
 /**
  * 内嵌到 `/_crm/sdk.js`；不依赖构建步骤，字符串原样送出。
@@ -266,6 +267,40 @@ export const SDK_JS = `(function () {
   };
 
   window.SiteCrm = SiteCrm;
+
+  /**
+   * 登录闸门：页面用 <body data-auth="in|out|any"> 声明自己的登录要求。
+   *
+   * 为什么放在 SDK 而不是每个页面脚本里：登录规则只有一份；account.html /
+   * login.html 不再各写一套 location.assign。设计预览会**强制改写成 any**
+   * （site-studio 的预览宿主），所以画布里选哪页看哪页；试运行与线上保留原值，
+   * 闸门照常执行。
+   *
+   * 页面约定（site-template.md §4.3）：
+   *   · in  ：未登录 → login.html?next=<当前页>
+   *   · out ：已登录 → account.html
+   *   · any / 不写：不参与闸门
+   *
+   * Node 单测没有 document；预览/试运行的平台脚本会先设 __STUDIO_PREVIEW__。
+   */
+  function authGate() {
+    if (window.__STUDIO_PREVIEW__ === true) return;
+    if (typeof document === "undefined" || !document.body) return;
+    var mode = String(document.body.getAttribute("data-auth") || "any").trim().toLowerCase();
+    if (mode !== "in" && mode !== "out") return;
+    SiteCrm.me().then(function (me) {
+      if (mode === "in" && !me) {
+        var here = location.pathname.split("/").pop() || "index.html";
+        location.replace("login.html?next=" + encodeURIComponent(here));
+        return;
+      }
+      if (mode === "out" && me) location.replace("account.html");
+    }).catch(function () {});
+  }
+  if (typeof document !== "undefined") {
+    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", authGate);
+    else authGate();
+  }
 })();
 `;
 
