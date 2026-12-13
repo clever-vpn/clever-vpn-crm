@@ -6,7 +6,7 @@
  * `d1_migrations` 台账里的文件名集合必须与 `files[].name` 集合相等 ——
  * 缺就 `batch` 补上，多就是"库比代码新"，拒绝服务。
  *
- * `schemaVersion`（sha256:d1d508c313fa2d09）是全部 `(name, sql)` 的内容指纹，
+ * `schemaVersion`（sha256:d9bcb76ecb615f46）是全部 `(name, sql)` 的内容指纹，
  * 只用于日志与排障 —— **不参与门禁判断**（判据是文件名集合，理由见 ADR
  * `0007-tenant-migration-execution.md`）。
  */
@@ -23,7 +23,7 @@ export const MIGRATION_BUNDLE: {
   readonly schemaVersion: string;
   readonly files: readonly EmbeddedMigrationFile[];
 } = {
-  "schemaVersion": "sha256:d1d508c313fa2d09",
+  "schemaVersion": "sha256:d9bcb76ecb615f46",
   "files": [
     {
       "name": "0000_baseline.sql",
@@ -203,6 +203,13 @@ export const MIGRATION_BUNDLE: {
       "sha256": "85350241a291a75c004585ad68b15aa3c5b8591184d7fb67024ce72b0c6824a3",
       "statements": [
         "DROP TABLE `site_settings`;"
+      ]
+    },
+    {
+      "name": "0013_next_lockheed.sql",
+      "sha256": "a0c1bae79fc2731e31d51fefecb4d83520cda0510c6cfd03249a10791f54d9d9",
+      "statements": [
+        "ALTER TABLE `cf_api` ADD `tenant_id` text DEFAULT '' NOT NULL;"
       ]
     }
   ]

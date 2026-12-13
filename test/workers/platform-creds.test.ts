@@ -96,9 +96,10 @@ describe("cf-api 凭据", () => {
   });
 
   it("联通结果可记录：成功清错误，失败留原因且保留上次成功时间", async () => {
-    await markPlatformOk(env);
+    await markPlatformOk(env, "42");
     let view = await readPlatformCreds(env);
     expect(view.verified_at).toBeTruthy();
+    expect(view.tenant_id).toBe("42");
     expect(view.last_error).toBeNull();
 
     const verified = view.verified_at;

@@ -4,7 +4,8 @@
  * 契约见 `docs/protocols/ai.md`。这个文件只做三件纯逻辑的事：
  *   1. prompt（文档是外部数据，不是指令）；
  *   2. 通过 **AI binding → AI Gateway** 调 `deepseek/deepseek-flash`（厂商 key 在网关
- *      BYOK，Worker 里没有；每条请求带 `metadata.tenant` 供 cf-api 计费）；
+ *      BYOK，Worker 里没有；`metadata.tenant` 取租户状态响应里的 `accounts.id`；
+ *      托管时供 cf-api 计费，自托管只进租户自己的网关日志）；
  *   3. 解析 + envelope 校验 + `validateMapping` —— 模型输出是不可信数据，
  *      没有通过这一层之前，路由不得把它返回给前端。
  *
@@ -113,8 +114,8 @@ export function aiReady(env: AiEnv): boolean {
 }
 
 /**
- * 租户 id 是 cf-api 的 `accounts.id`（契约 `usage.md` §9.2）：必须是非空数字串，
- * 否则网关日志会落到 `unattributed`。缺少/非数字时直接不可用，别让账单悄悄丢。
+ * 租户 id 来自 cf-api `/account/status` 的 `tenant`（`accounts.id`，契约 `usage.md` §9.2）：
+ * 必须是数字串。托管网关靠它计费；自托管网关日志不归 cf-api，但仍沿用同一 metadata。
  */
 export function aiRuntime(env: AiEnv, tenantId: string): AiRuntime | null {
   const gatewayId = gatewayIdOf(env);

@@ -8,7 +8,7 @@
  * 审计只记 host/页数/是否用 AI/warnings 数，不记正文。
  */
 
-import { AI_LIMITS, aiRuntime } from "../payments/ai";
+import { AI_LIMITS, aiReady, aiRuntime } from "../payments/ai";
 import { DocFetchError, fetchDocFromUrl } from "../payments/doc-fetch";
 import { selectDocPages } from "../payments/doc-select";
 import { aiGateBlock, tenantStatusFor } from "../platform/tenant-status";
@@ -64,7 +64,7 @@ export async function handleAdminGatewayDocFetch(
   request: Request,
   env: Env,
   actor: string,
-  tenantId: string,
+  _tenantId: string,
 ): Promise<Response | null> {
   const path = new URL(request.url).pathname.replace(/^\/api\/admin/, "");
   if (request.method !== "POST" || path !== "/gateways/ai-fetch-doc") return null;
@@ -79,20 +79,24 @@ export async function handleAdminGatewayDocFetch(
     return fail(429, "ai_fetch_rate_limited", `每小时最多抓取 ${AI_LIMITS.fetchPerHour} 次，请稍后再试`);
   }
 
-  // AI 不可用（未配置/租户 ID 非数字）时仍可抓：走关键词选页
-  const runtime = aiRuntime(env, tenantId);
   /**
-   * **账户状态只影响 AI 选页**：非 active 就不花这笔钱，改用关键词选页 ——
+   * **账户状态/余额只影响 AI 选页**：不可用就不花这笔钱，改用关键词选页 ——
    * 抓文档本身不产生 AI 费用，不该被账户状态连累（契约 `tenant-status.md` §4）。
+   * 自托管与托管用同一个闸门；没有 cf-api 对接时 AI 选页直接跳过。
    */
-  const blocked = runtime ? aiGateBlock(await tenantStatusFor(env)) : null;
-  if (blocked) {
-    console.warn(`[ai-fetch] AI 选页已跳过（${blocked.code}）；改用关键词选页`);
+  let selectPages: ((links: Parameters<typeof selectDocPages>[1]) => Promise<number[] | null>) | undefined;
+  if (aiReady(env)) {
+    const verdict = await tenantStatusFor(env);
+    const blocked = aiGateBlock(verdict);
+    if (blocked) {
+      console.warn(`[ai-fetch] AI 选页已跳过（${blocked.code}）；改用关键词选页`);
+    } else if (verdict.status === "active") {
+      const runtime = aiRuntime(env, verdict.tenant);
+      if (runtime) {
+        selectPages = (links) => selectDocPages(runtime, links);
+      }
+    }
   }
-  const selectPages =
-    runtime && !blocked
-      ? (links: Parameters<typeof selectDocPages>[1]) => selectDocPages(runtime, links)
-      : undefined;
 
   try {
     const result = await fetchDocFromUrl(url, { selectPages });

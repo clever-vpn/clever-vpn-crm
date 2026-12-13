@@ -69,6 +69,8 @@ function fakeFetch(
           tenant: "42",
           status: inactive ? "inactive" : "active",
           inactive_reason: inactive ? "frozen" : null,
+          real_balance: inactive ? 0 : 84200,
+          currency: "CNY",
           checked_at: new Date().toISOString(),
         }),
         { headers: { "content-type": "application/json" } },

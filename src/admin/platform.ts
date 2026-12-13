@@ -37,18 +37,53 @@ async function readBody(request: Request): Promise<Record<string, unknown>> {
   }
 }
 
-/** 一次只读探针：`GET /api/v1/customers?pagination[limit]=1`（最小代价验证令牌） */
-async function probe(env: Env): Promise<{ ok: boolean; status?: number; message?: string }> {
+/**
+ * 一次只读探针：`GET /api/v1/account/status`。
+ *
+ * 它同时回答三件事：token 认不认、租户 id 是谁、真实余额多少。用最小的
+ * 只读请求完成，不查客户列表，也不依赖 tenant id 参数。
+ */
+async function probe(env: Env): Promise<{
+  ok: boolean;
+  status?: number;
+  message?: string;
+  tenant?: string;
+  real_balance?: number;
+  currency?: string;
+}> {
   try {
     const { base, token } = await platformAuth(env);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 10_000);
     try {
-      const res = await fetch(
-        `${base}/api/v1/customers?pagination[limit]=1`,
-        { headers: { authorization: `Bearer ${token}` }, signal: controller.signal },
-      );
-      if (res.ok) return { ok: true, status: res.status };
+      const res = await fetch(`${base}/api/v1/account/status`, {
+        headers: { authorization: `Bearer ${token}`, accept: "application/json" },
+        signal: controller.signal,
+      });
+      if (res.ok) {
+        let body: { tenant?: unknown; real_balance?: unknown; currency?: unknown } = {};
+        try {
+          body = (await res.json()) as typeof body;
+        } catch {
+          /* 200 但不是 JSON：下面统一报错 */
+        }
+        const tenant = String(body.tenant ?? "").trim();
+        const realBalance = Number(body.real_balance);
+        if (!/^\d+$/.test(tenant) || !Number.isFinite(realBalance)) {
+          return {
+            ok: false,
+            status: res.status,
+            message: "账户状态响应缺少 tenant / real_balance（cf-api 契约版本不匹配？）",
+          };
+        }
+        return {
+          ok: true,
+          status: res.status,
+          tenant,
+          real_balance: realBalance,
+          currency: String(body.currency ?? "").trim(),
+        };
+      }
       const text = await res.text();
       let message = text;
       try {
@@ -96,8 +131,14 @@ export async function handleAdminPlatform(
   if (method === "POST" && path === "/platform/test") {
     const result = await probe(env);
     if (result.ok) {
-      await markPlatformOk(env);
-      return json({ ok: true, status: result.status ?? 200 });
+      await markPlatformOk(env, result.tenant ?? "");
+      return json({
+        ok: true,
+        status: result.status ?? 200,
+        tenant: result.tenant,
+        real_balance: result.real_balance,
+        currency: result.currency,
+      });
     }
     const message = result.message ?? "未知错误";
     await markPlatformError(env, message);

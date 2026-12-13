@@ -141,6 +141,7 @@ afterEach(() => {
   // 每个用例自己改过的状态复位（默认 = 账户正常）
   cf.tenantStatus.status = "active";
   cf.tenantStatus.inactive_reason = null;
+  cf.tenantStatus.real_balance = 84200;
   cf.tenantStatus.failStatus = null;
 });
 
@@ -188,6 +189,19 @@ describe("AI 配置助手端点", () => {
     const res = await call("/api/admin/gateways/ai-draft", { method: "POST", body: { document: DOCUMENT } });
     expect(res.status).toBe(503);
     expect(((await res.json()) as { error: string }).error).toBe("ai_gate_unreachable");
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("账户正常但余额为 0 → 403 ai_insufficient_balance，且不调模型", async () => {
+    const run = vi.fn();
+    await configureAi(run as never);
+    cf.tenantStatus.real_balance = 0;
+
+    const res = await call("/api/admin/gateways/ai-draft", { method: "POST", body: { document: DOCUMENT } });
+    expect(res.status).toBe(403);
+    const body = (await res.json()) as { error: string; message: string };
+    expect(body.error).toBe("ai_insufficient_balance");
+    expect(body.message).toContain("余额不足");
     expect(run).not.toHaveBeenCalled();
   });
 
@@ -241,7 +255,7 @@ describe("AI 配置助手端点", () => {
     expect((entry.query as { text?: { format?: { type?: string } } }).text?.format?.type).toBe("json_schema");
     expect(options.gateway.id).toBe("studio");
     expect(options.gateway.metadata).toMatchObject({
-      tenant: "0",
+      tenant: "42",
       product: "crm",
       task: "gateway-mapping",
     });

@@ -8,10 +8,11 @@
  *
  * 用法（通常由 `.github/workflows/deploy.yml` 调用；本地排障也可用）：
  *
- *   D1_DATABASE_ID=xxxx CRM_TENANT_ID=12 \
+ *   D1_DATABASE_ID=xxxx \
  *   CLOUDFLARE_API_TOKEN=... npx wrangler deploy --config wrangler.ci.jsonc
  *
- * 必需：`D1_DATABASE_ID`、`CRM_TENANT_ID`
+ * 必需：`D1_DATABASE_ID`、`HOSTS_KV_ID`；`CRM_TENANT_ID` 可选（legacy override，
+ * 新部署留空，后台 token 测试后自动解析）。
  * 可选：`WORKER_NAME`、`D1_NAME`、`CF_API_BASE`、`CRM_CODE_VERSION`、
  *       `CRM_CONTRACT_VERSION`、`STUDIO_SITE_URL`、`STUDIO_APP_URL`、
  *       `CLOUDFLARE_GATEWAY_ID`（AI 配置助手用的 AI Gateway，空 = 不开放）
@@ -27,12 +28,13 @@ const DEFAULTS = {
   WORKER_NAME: "clever-vpn-crm",
   D1_NAME: "clever-vpn-crm",
   HOSTS_KV_ID: "",
+  CRM_TENANT_ID: "",
   CF_API_BASE: "https://api.clever-vpn.org",
   CRM_CONTRACT_VERSION: "1",
   CRM_CODE_VERSION: (process.env.GITHUB_SHA ?? "").slice(0, 7) || "ci",
 };
 
-const REQUIRED = ["D1_DATABASE_ID", "HOSTS_KV_ID", "CRM_TENANT_ID"];
+const REQUIRED = ["D1_DATABASE_ID", "HOSTS_KV_ID"];
 
 const value = (key) => {
   const raw = process.env[key];
@@ -44,7 +46,8 @@ if (missing.length > 0) {
   console.error(
     `[render-config] 缺少必需的环境变量：${missing.join(", ")}\n` +
       `  在 GitHub 仓库 Settings → Secrets and variables → Actions 里配置：\n` +
-      `    Variables: CRM_TENANT_ID, CLOUDFLARE_ACCOUNT_ID, D1_NAME(可选), WORKER_NAME(可选)\n` +
+      `    Variables: DEPLOY_ENABLED, CLOUDFLARE_ACCOUNT_ID, D1_NAME(可选), WORKER_NAME(可选)\n` +
+      `    CRM_TENANT_ID 可选（legacy override，新部署留空）\n` +
       `  其中 D1_DATABASE_ID 由部署工作流自动解析/创建后注入。`,
   );
   process.exit(1);
@@ -94,6 +97,6 @@ writeFileSync(OUT, source);
 console.log(
   `[render-config] ${template} → ${OUT}\n` +
     `  worker=${value("WORKER_NAME")} d1=${value("D1_NAME")} ` +
-    `tenant=${value("CRM_TENANT_ID")} api=${value("CF_API_BASE")} ` +
+    `tenant=${value("CRM_TENANT_ID") || "(由 token 解析)"} api=${value("CF_API_BASE")} ` +
     `code=${value("CRM_CODE_VERSION")}`,
 );

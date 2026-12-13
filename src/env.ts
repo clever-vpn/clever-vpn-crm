@@ -28,7 +28,10 @@ export interface Env {
   /** 静态资源（web/dist，含管理后台 SPA） */
   ASSETS: Fetcher;
 
-  /** cf-api 租户 ID */
+  /**
+   * 可选 legacy override：自托管的单租户 id。新部署不填，由 cf-api token 的
+   * `/account/status` 解析后存 `cf_api.tenant_id`；这里只用于兼容旧配置/排障。
+   */
   CRM_TENANT_ID?: string;
   /**
    * cf-api 基址的**缺省值**（自托管/托管一致）。

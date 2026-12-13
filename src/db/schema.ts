@@ -1185,6 +1185,8 @@ export const cfApi = sqliteTable("cf_api", {
   base_url: text("base_url").notNull().default(""),
   /** 租户 API Token 的密文（`v1:...`） */
   token_enc: text("token_enc").notNull().default(""),
+  /** 由 token 调 `/account/status` 解析出的 `accounts.id`；空 = 还没测过 */
+  tenant_id: text("tenant_id").notNull().default(""),
   /** 最近一次联通成功的时间（ISO-8601） */
   verified_at: text("verified_at"),
   /** 最近一次失败原因；成功后清空 */
