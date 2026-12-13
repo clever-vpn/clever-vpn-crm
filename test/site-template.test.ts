@@ -167,3 +167,25 @@ describe("模板不含内联脚本（L0 的 inline_script 是硬项）", () => {
     });
   }
 });
+
+/**
+ * 登录态声明：页面用 `<body data-auth>` 声明，闸门在 SDK 里；页面脚本不再自己跳。
+ *
+ * 这是 2026-12-13 的收口：以前 account.js 自己 `location.assign('login.html...')`，
+ * 预览里一打开 account 就跳 login，画布没法编辑。现在预览强制 any + preview-session，
+ * 试运行/线上保留 data-auth，由 SDK 统一执行。
+ */
+describe("登录态声明", () => {
+  it("account / login / pricing 声明 data-auth", () => {
+    expect(page("account.html")).toContain('<body data-auth="in">');
+    expect(page("login.html")).toContain('data-auth="out"');
+    expect(page("pricing.html")).toContain('data-auth="any"');
+  });
+
+  it("account.js 不再自己跳登录页；login.js 仍保留登录成功后的 next 跳转", () => {
+    const account = page("account.js");
+    expect(account).not.toContain("location.assign('login.html");
+    expect(account).not.toContain("location.replace('login.html");
+    expect(page("login.js")).toContain("location.assign(next())");
+  });
+});

@@ -33,9 +33,13 @@ const METHODS = [
 function load(over?: {
   token?: string;
   fetch?: (url: string, init?: unknown) => Promise<unknown>;
+  /** 给了就造一个假 body（`data-auth` 闸门测试用） */
+  dataAuth?: string;
+  preview?: boolean;
 }) {
   const store = new Map<string, string>();
   if (over?.token) store.set("crm_token", over.token);
+  const replaced: string[] = [];
   const win: Record<string, unknown> = {
     CRM_API_BASE: "https://crm.test",
     console: { warn: () => {}, error: () => {} },
@@ -46,12 +50,26 @@ function load(over?: {
     },
     fetch: over?.fetch ?? (() => Promise.reject(new Error("测试里不该真的发请求"))),
     // 下单要拼 return_url、并把支付页交给外部浏览器：这两个全局必须给
-    location: { origin: "https://site.test", href: "https://site.test/pricing.html", assign: () => {} },
+    location: {
+      origin: "https://site.test",
+      href: "https://site.test/account.html",
+      pathname: "/account.html",
+      assign: () => {},
+      replace: (url: string) => void replaced.push(url),
+    },
     open: () => ({}),
   };
+  if (over?.preview) win.__STUDIO_PREVIEW__ = true;
+  if (over?.dataAuth) {
+    win.document = {
+      readyState: "complete",
+      body: { getAttribute: (name: string) => (name === "data-auth" ? over.dataAuth : null) },
+      addEventListener: () => {},
+    };
+  }
   win.window = win;
   vm.runInNewContext(SDK_JS, win);
-  return { win, store, sdk: win.SiteCrm as Record<string, unknown> };
+  return { win, store, replaced, sdk: win.SiteCrm as Record<string, unknown> };
 }
 
 describe("SiteCrm SDK", () => {
@@ -71,6 +89,53 @@ describe("SiteCrm SDK", () => {
   it("版本号与常量一致", () => {
     const { sdk } = load();
     expect(sdk.version).toBe(SDK_VERSION);
+  });
+
+  /**
+   * `<body data-auth>` 闸门：页面不再自己写 location；in/out 由 SDK 统一执行。
+   * 预览会先设 `__STUDIO_PREVIEW__` 并强制 data-auth=any，所以这里同时钉住“预览不跳”。
+   */
+  describe("data-auth 闸门", () => {
+    const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+    const meFetch = (url: string) => {
+      if (url.endsWith("/me")) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          text: () => Promise.resolve(JSON.stringify({ user: { email: "a@b.c" }, referral: null })),
+        });
+      }
+      if (url.endsWith("/subscription")) {
+        return Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve("{}") });
+      }
+      return Promise.reject(new Error(`unexpected ${url}`));
+    };
+
+    it("in + 未登录 → login.html?next=当前页", async () => {
+      const { replaced } = load({ dataAuth: "in" });
+      await tick();
+      expect(replaced).toEqual(["login.html?next=account.html"]);
+    });
+
+    it("in + 已登录 → 不跳", async () => {
+      const { replaced } = load({ dataAuth: "in", token: "t", fetch: meFetch });
+      await tick();
+      expect(replaced).toEqual([]);
+    });
+
+    it("out + 已登录 → account.html", async () => {
+      const { replaced } = load({ dataAuth: "out", token: "t", fetch: meFetch });
+      await tick();
+      expect(replaced).toEqual(["account.html"]);
+    });
+
+    it("any / 预览 → 不跳", async () => {
+      for (const over of [{ dataAuth: "any" }, { dataAuth: "in", preview: true }]) {
+        const { replaced } = load(over);
+        await tick();
+        expect(replaced).toEqual([]);
+      }
+    });
   });
 
   it("请求地址带 /api/app/v1 前缀（少了它打到的是 404，浏览器报 CORS error）", async () => {

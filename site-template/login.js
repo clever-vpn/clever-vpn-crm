@@ -13,10 +13,11 @@
       ? '<div class="' + kind + '">' + SiteCrm.escape(text) + '</div>' : '';
   }
 
-  // 只接受站内路径，避免开放重定向
+  // 只接受站内路径，避免开放重定向；也不允许回到 login 自己（会自我循环）
   function next() {
     var n = new URLSearchParams(location.search).get('next');
     if (!n || n.charAt(0) === '/' || /^[a-z]+:/i.test(n)) return 'account.html';
+    if (n.split(/[?#]/)[0] === 'login.html') return 'account.html';
     return n;
   }
 
@@ -46,7 +47,7 @@
     SiteCrm.sendCode(email).then(function (r) {
       if (r.devCode) {
         $('devcode').hidden = false;
-        $('devcode').textContent = '开发环境回显验证码：' + r.devCode;
+        $('devcode').textContent = '开发/预览环境回显验证码：' + r.devCode;
         $('code').value = r.devCode;
       } else {
         $('devcode').hidden = true;

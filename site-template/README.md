@@ -79,6 +79,7 @@ R2、GitHub Pages、自家服务器都行），通过 HTTP 调 CRM 的接口。
   `badge` / `cta` / `buyable` 已经是渲染好的字符串与布尔，直接贴到 DOM 上。
 - **不要自己做支付跳转**：`SiteCrm.checkout({ planId })` 会拿报价、下单、把支付页
   交给外部浏览器（App 里是 WebView，必须出 App）。
+- **登录态用 `data-auth` 声明，不要自己跳页**：`account.html` 用 `in`、`login.html` 用 `out`、`pricing.html` 用 `any`；未登录/已登录的跳转由 `/_crm/sdk.js` 的闸门执行。设计预览会强制改成 `any`（sample 数据 + 固定验证码 `123456`），试运行 `/run` 与线上保留原值。
 - **`.html` 后缀是刻意的**：静态托管通常没有"无扩展名重写"，链接里都写成
   `pricing.html`，这样丢到任何 host 上都能跑。想用 `/pricing` 这种干净路径，就在
   你的托管上加重写规则，并把链接改回去。
