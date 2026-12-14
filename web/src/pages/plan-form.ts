@@ -222,7 +222,7 @@ export function validatePlanDraft(draft: PlanDraft): PlanDraftErrors {
       draft.term_days < 1 ||
       draft.term_days > 3650
     ) {
-      errors.term_days = "周期必须是 1–3650 天";
+      errors.term_days = "有效期必须是 1–3650 天";
     }
     if (draft.monthly_quota_gb !== null && !(draft.monthly_quota_gb > 0)) {
       errors.monthly_quota_gb = "月度额度必须大于 0（不限量请留空）";
@@ -235,14 +235,14 @@ export function validatePlanDraft(draft: PlanDraft): PlanDraftErrors {
     if (draft.validity_days !== null && draft.validity_days < 1) {
       errors.validity_days = "有效期至少 1 天（永久请留空）";
     }
-    if (draft.term_days !== null) errors.term_days = "流量套餐不要填周期";
+    if (draft.term_days !== null) errors.term_days = "流量套餐不要填有效期";
     if (draft.monthly_quota_gb !== null) errors.monthly_quota_gb = "流量套餐不要填月度额度";
   } else {
     if (draft.traffic_gb === null || !(draft.traffic_gb > 0)) {
       errors.traffic_gb = "流量必须大于 0 GB";
     }
     if (draft.validity_days !== null) errors.validity_days = "加购包跟随主套餐到期，不能单独设有效期";
-    if (draft.term_days !== null) errors.term_days = "加购包不要填周期";
+    if (draft.term_days !== null) errors.term_days = "加购包不要填有效期";
     if (draft.monthly_quota_gb !== null) errors.monthly_quota_gb = "加购包不要填月度额度";
   }
 
