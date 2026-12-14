@@ -53,7 +53,7 @@ jobs:
       has_work: ${{ steps.decide.outputs.has_work }}
     steps:
       - name: Load SERVICE_TOKEN from Bitwarden (SM)
-        uses: bitwarden/sm-action@v3.0.0
+        uses: bitwarden/sm-action@v3.0.1
         with:
           access_token: ${{ secrets.BW_SM_ACCESS_TOKEN }}
           secrets: |
@@ -115,7 +115,7 @@ jobs:
           cache: npm
 
       - name: Load secrets from Bitwarden (SM)
-        uses: bitwarden/sm-action@v3.0.0
+        uses: bitwarden/sm-action@v3.0.1
         with:
           access_token: ${{ secrets.BW_SM_ACCESS_TOKEN }}
           secrets: |
@@ -126,7 +126,7 @@ jobs:
       # （网关密钥 / 商店凭据 / cf-api token）。定了就不能再换。
       - name: Load APP_SECRET from Bitwarden (SM)
         if: vars.BW_SECRET_ID_APP_SECRET != ''
-        uses: bitwarden/sm-action@v3.0.0
+        uses: bitwarden/sm-action@v3.0.1
         with:
           access_token: ${{ secrets.BW_SM_ACCESS_TOKEN }}
           secrets: |
@@ -211,7 +211,7 @@ jobs:
           cache: npm
 
       - name: Load secrets from Bitwarden (SM)
-        uses: bitwarden/sm-action@v3.0.0
+        uses: bitwarden/sm-action@v3.0.1
         with:
           access_token: ${{ secrets.BW_SM_ACCESS_TOKEN }}
           secrets: |
