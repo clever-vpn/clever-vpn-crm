@@ -20,7 +20,8 @@
           <a href="pricing.html">套餐</a>
           <a href="download.html">下载</a>
           <a href="help.html">帮助</a>
-          <a href="account.html">我的</a>
+          <a data-account-view="out" href="login.html" hidden>登录</a>
+          <a data-account-view="in" href="account.html" hidden>我的</a>
         </nav>
         
         <button class="menu-btn" type="button" aria-label="打开菜单" aria-expanded="false" aria-controls="site-menu"><span></span></button>
@@ -37,7 +38,8 @@
           <a href="pricing.html">套餐</a>
           <a href="download.html">下载</a>
           <a href="help.html">帮助</a>
-          <a href="account.html">我的</a>
+          <a data-account-view="out" href="login.html" hidden>登录</a>
+          <a data-account-view="in" href="account.html" hidden>我的</a>
         </nav>
         <a class="btn drawer-cta" href="pricing.html">查看套餐</a>
       </div>
@@ -258,7 +260,10 @@
             <ul>
               <li><a href="pricing.html">套餐与价格</a></li>
               <li><a href="download.html">下载客户端</a></li>
-              <li><a href="account.html">我的账号</a></li>
+              <li>
+                <a data-account-view="out" href="login.html" hidden>登录</a>
+                <a data-account-view="in" href="account.html" hidden>我的账号</a>
+              </li>
               <li><a href="help.html">帮助中心</a></li>
             </ul>
           </div>
@@ -276,6 +281,9 @@
         </div>
       </div>
     </footer>
-      <script src="site.js"></script>
+    <script src="/_crm/config.js"></script>
+    <script src="/_crm/sdk.js"></script>
+    <script src="account-nav.js"></script>
+    <script src="site.js"></script>
   </body>
 </html>

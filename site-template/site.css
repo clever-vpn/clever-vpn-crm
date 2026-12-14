@@ -198,6 +198,8 @@ header.site nav a {
 }
 header.site nav a:hover { color: var(--text); text-decoration: none; }
 header.site nav a[aria-current="page"] { color: var(--text); border-bottom-color: var(--brand); }
+/* 账号入口由页面脚本二选一显示；页面样式不覆盖 hidden。 */
+[data-account-view][hidden] { display: none !important; }
 
 /* ── 移动端菜单：全屏抽屉 ─────────────────────────────────────
    标准移动菜单的样子：汉堡 → 抽屉从顶部滑下（带遮罩、锁滚动）、× 关闭、

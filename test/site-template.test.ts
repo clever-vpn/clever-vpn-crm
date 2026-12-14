@@ -189,3 +189,35 @@ describe("登录态声明", () => {
     expect(page("login.js")).toContain("location.assign(next())");
   });
 });
+
+/**
+ * 公开页的账号菜单由站点自己按 `SiteCrm.me()` 选择链接。两条都写在 HTML 里，
+ * 初始 hidden，避免判断完成前点到错误入口；SDK 不参与菜单呈现。
+ */
+describe("公开页账号入口：站点自己按登录态二选一", () => {
+  const cases: Array<[string, string]> = [
+    ["index.html", ""],
+    ["pricing.html", ""],
+    ["download.html", ""],
+    ["help.html", ""],
+    ["legal/privacy.html", "../"],
+    ["legal/terms.html", "../"],
+  ];
+
+  for (const [name, prefix] of cases) {
+    it(name, () => {
+      const html = page(name);
+      const links = [...html.matchAll(/<a\b[^>]*data-account-view="(in|out)"[^>]*>/g)];
+      expect(links).toHaveLength(6);
+
+      for (const [tag, view] of links) {
+        expect(tag).toContain("hidden");
+        expect(tag).toContain(`href="${prefix}${view === "out" ? "login.html" : "account.html"}"`);
+      }
+
+      expect(html).toContain('src="/_crm/config.js"');
+      expect(html).toContain('src="/_crm/sdk.js"');
+      expect(html).toContain(`src="${prefix}account-nav.js"`);
+    });
+  }
+});

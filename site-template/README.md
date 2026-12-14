@@ -69,6 +69,7 @@ R2、GitHub Pages、自家服务器都行），通过 HTTP 调 CRM 的接口。
 | `help.html` | 帮助中心（购买 / 安装 / 账号 三类常见问题） |
 | `legal/` | 条款与隐私（**请换成你自己的文本**） |
 | `site.css` | 样式，随便改 |
+| `account-nav.js` | 公开页账号入口：按现有登录态只显示「登录」或「我的」 |
 | `site.js` | 移动端菜单（抽屉）：打开 / 关闭 / 锁滚动，全站共用 |
 
 ## 改的时候注意
@@ -80,6 +81,7 @@ R2、GitHub Pages、自家服务器都行），通过 HTTP 调 CRM 的接口。
 - **不要自己做支付跳转**：`SiteCrm.checkout({ planId })` 会拿报价、下单、把支付页
   交给外部浏览器（App 里是 WebView，必须出 App）。
 - **登录态用 `data-auth` 声明，不要自己跳页**：`account.html` 用 `in`、`login.html` 用 `out`、`pricing.html` 用 `any`；未登录/已登录的跳转由 `/_crm/sdk.js` 的闸门执行。设计预览会强制改成 `any`（sample 数据 + 固定验证码 `123456`），试运行 `/run` 与线上保留原值。
+- **公开页账号菜单由站点自己二选一**：入口写成 `data-account-view="out"`（登录）和 `data-account-view="in"`（我的）两条链接，初始都带 `hidden`。`account-nav.js` 调一次 `SiteCrm.me()` 后只切换 `hidden`；文案、地址和样式留在 HTML / CSS 里。SDK 不识别或改写菜单，模板也不要自己读取 token 或跳登录页。
 - **`.html` 后缀是刻意的**：静态托管通常没有"无扩展名重写"，链接里都写成
   `pricing.html`，这样丢到任何 host 上都能跑。想用 `/pricing` 这种干净路径，就在
   你的托管上加重写规则，并把链接改回去。
