@@ -107,7 +107,7 @@ jobs:
       CRM_CODE_VERSION: ${{ needs.resolve.outputs.release_tag }}
       SITE_URL: ${{ vars.SITE_URL }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-node@v4
         with:
@@ -201,7 +201,7 @@ jobs:
     env:
       PLATFORM_VERSION: ${{ needs.resolve.outputs.release_tag }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.resolve.outputs.sha }}
 
