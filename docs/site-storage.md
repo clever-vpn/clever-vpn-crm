@@ -130,6 +130,14 @@ site:<tenant>:active   { release_seq, output_sha,         写：本仓发布 / �
   `?refresh=1` 拿原始状态，再查 NS、DNS（Cloudflare + Google DoH）、HEAD 网站；结论写
   CRM D1 `domain_checks`。cf-api 不提供 check/DoH/HEAD。
 - **证书验证统一走 DCV Delegation**：后台只展示 `_acme-challenge` CNAME（DNS only），
-  不提供手动 TXT 路径；归属验证优先 HTTP，`_cf-custom-hostname` TXT 只在 pending 时作为
-  备用展示。CF 没返回 DCV 委派记录时，检查结果为 `manual`（联系客服），不会退化成手动 TXT。
-- 列表每行只有「状态检查」「删除」；检查结果会告诉租户缺哪条、类型/值错在哪、怎么改。
+  不提供手动 TXT 路径。CF 没返回 DCV 委派记录时，检查结果为 `manual`（联系客服），
+  不会退化成手动 TXT。
+- **归属验证不是必做步骤**：`_cf-custom-hostname` TXT 只在「访问记录已通、hostname 仍不是
+  `active`」时作为备用出现（折叠在最后），且不参与总状态判断 —— 它给建议，不改结论。
+  依据：CF 在客户加好 CNAME 后会自己做实时归属验证；我们也没有实现
+  `/.well-known/cf-custom-hostname-challenge/` 的服务端路径，所以这条 TXT 只在
+  「卡住很久 / 迁移零停机 / zone 被配成 HTTP 验证」时才用得上。
+- 列表每行只有「状态检查」「删除」。
+- **状态页是操作卡，不是说明书**：一条记录一行（类型 / 主机 / 值 / 复制 / 代理 chip），
+  每步最多一句动作（≤30 字），已完成与等待中的步骤折成一行。不写“为什么需要这条记录”，
+  解析明细收进「查看详情」（给客服截图用）。改文案时按这三条挑，别加解释性段落。

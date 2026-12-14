@@ -214,17 +214,7 @@ function providerWord(provider: DnsProvider): string {
   return "你的 DNS";
 }
 
-function trafficProxyHint(provider: DnsProvider): string {
-  if (provider === "cloudflare") return "Cloudflare 里请把代理设为「已代理」（橙云）。";
-  if (provider === "other") return "普通 CNAME，不需要代理。";
-  return "如果域名在 Cloudflare，请把代理设为橙云；其他 DNS 直接用 CNAME。";
-}
-
-function dcvProxyHint(provider: DnsProvider): string {
-  if (provider === "cloudflare") return "Cloudflare 里请把代理设为「仅 DNS」（灰云）。";
-  if (provider === "other") return "普通 CNAME，不需要代理。";
-  return "如果域名在 Cloudflare，请把代理设为灰云；其他 DNS 直接用 CNAME。";
-}
+/** 代理要求由前端按 step + provider 展示成 chip，这里不再重复写进文案。 */
 
 /** 期望/实际/问题/怎么改 —— 每一步都在这里收口 */
 async function trafficStep(
@@ -260,7 +250,7 @@ async function trafficStep(
       expected,
       actual,
       problem: "wrong_target",
-      fix: `当前指向 ${cnameRecords[0]?.value ?? "未知"}，请改成 ${target}。`,
+      fix: `现在是 ${cnameRecords[0]?.value ?? "别的地址"}，改成 ${target}。`,
     };
   }
 
@@ -274,7 +264,7 @@ async function trafficStep(
       expected,
       actual,
       problem: "unknown",
-      fix: "暂时无法检查 DNS，请稍后重试。",
+      fix: "暂时查不到 DNS，稍后再试。",
     };
   }
 
@@ -285,7 +275,7 @@ async function trafficStep(
       expected,
       actual,
       problem: "proxy",
-      fix: `网站 522/不可达，但 CNAME 已指向 ${target || "平台给出的目标"}。${trafficProxyHint(provider)}`,
+      fix: provider === "cloudflare" ? "CNAME 已对，代理改成橙云。" : "CNAME 已对，但站点打不开。",
     };
   }
 
@@ -297,7 +287,7 @@ async function trafficStep(
         expected,
         actual,
         problem: "proxy",
-        fix: `检测到 A/AAAA（可能是 Cloudflare 代理）；请确认 CNAME 指向 ${target || "origin-site"} 且代理为橙云。`,
+        fix: "先删掉现有的 A 记录，改加 CNAME。",
       };
     }
     return {
@@ -306,7 +296,7 @@ async function trafficStep(
       expected,
       actual,
       problem: "wrong_type",
-      fix: `当前是 A/AAAA 记录；请改用 CNAME${target ? ` → ${target}` : ""}；根域需要 CNAME 展平/ALIAS。`,
+      fix: "现在是 A/AAAA，改加 CNAME（根域要展平/ALIAS）。",
     };
   }
   return {
@@ -315,15 +305,11 @@ async function trafficStep(
     expected,
     actual,
     problem: "missing",
-    fix: `在 DNS 添加 CNAME ${raw.hostname}${target ? ` → ${target}` : ""}。${trafficProxyHint(provider)}`,
+    fix: "加一条 CNAME。",
   };
 }
 
-async function dcvStep(
-  raw: RawDomainView,
-  provider: DnsProvider,
-  fetchImpl: typeof fetch,
-): Promise<DomainCheckStep> {
+async function dcvStep(raw: RawDomainView, fetchImpl: typeof fetch): Promise<DomainCheckStep> {
   const record: DomainDnsRecord | undefined = raw.dns?.dcv[0];
   if (!record) {
     return {
@@ -332,7 +318,7 @@ async function dcvStep(
       expected: null,
       actual: [],
       problem: null,
-      fix: "平台没有拿到证书续期记录，请联系客服处理。",
+      fix: "平台没返回续期记录，请联系客服。",
     };
   }
   const expected: DnsRecord = { type: "CNAME", name: record.name, value: record.value };
@@ -353,7 +339,7 @@ async function dcvStep(
       expected,
       actual,
       problem: active ? null : "propagation",
-      fix: active ? null : "已检测到续期记录，等待证书生效；稍后再检查。",
+      fix: null,
     };
   }
   if (cnameRecords.length > 0) {
@@ -363,7 +349,7 @@ async function dcvStep(
       expected,
       actual,
       problem: "wrong_target",
-      fix: `当前指向 ${cnameRecords[0]?.value ?? "未知"}，请改成 ${record.value}。${dcvProxyHint(provider)}`,
+      fix: `现在是 ${cnameRecords[0]?.value ?? "别的地址"}，改成 ${record.value}。`,
     };
   }
   if (actual.some((r) => r.type === "TXT")) {
@@ -373,7 +359,7 @@ async function dcvStep(
       expected,
       actual,
       problem: "wrong_type",
-      fix: `当前是 TXT 记录；请删除后改成 CNAME ${record.name} → ${record.value}；CNAME 和 TXT 不能同名共存。`,
+      fix: "删掉 TXT，改加 CNAME。",
     };
   }
   if (!cname.ok && !txt.ok) {
@@ -383,7 +369,7 @@ async function dcvStep(
       expected,
       actual,
       problem: "unknown",
-      fix: "暂时无法检查 DNS，请稍后重试。",
+      fix: "暂时查不到 DNS，稍后再试。",
     };
   }
   return {
@@ -392,7 +378,7 @@ async function dcvStep(
     expected,
     actual,
     problem: "missing",
-    fix: `在 DNS 添加 CNAME ${record.name} → ${record.value}。${dcvProxyHint(provider)}`,
+    fix: "加一条 CNAME。",
   };
 }
 
@@ -402,16 +388,8 @@ async function ownershipStep(
 ): Promise<DomainCheckStep | null> {
   if (raw.hostname_status === "active") return null;
   const record = raw.dns?.ownership;
-  if (!record) {
-    return {
-      id: "ownership",
-      status: "manual",
-      expected: null,
-      actual: [],
-      problem: null,
-      fix: "平台没有返回归属验证记录，请联系客服处理。",
-    };
-  }
+  // 备用步骤：平台没给记录时干脆不展示，别让租户停在一张“请联系客服”的空卡上
+  if (!record) return null;
   const expected: DnsRecord = { type: "TXT", name: record.name, value: record.value };
   const [txt, cname] = await Promise.all([
     lookup(record.name, "TXT", fetchImpl),
@@ -429,7 +407,7 @@ async function ownershipStep(
       expected,
       actual,
       problem: "propagation",
-      fix: "已检测到归属验证记录，等待 Cloudflare 生效；稍后再检查。",
+      fix: null,
     };
   }
   if (txtRecords.length > 0) {
@@ -439,7 +417,7 @@ async function ownershipStep(
       expected,
       actual,
       problem: "wrong_target",
-      fix: `当前 TXT 值是 ${txtRecords[0]?.value ?? "未知"}，请改成 ${record.value}。`,
+      fix: `现在是 ${txtRecords[0]?.value ?? "别的值"}，改成 ${record.value}。`,
     };
   }
   if (actual.some((r) => r.type === "CNAME")) {
@@ -449,7 +427,7 @@ async function ownershipStep(
       expected,
       actual,
       problem: "wrong_type",
-      fix: `当前是 CNAME 记录；请删除后添加 TXT ${record.name} → ${record.value}。`,
+      fix: "删掉 CNAME，改加 TXT。",
     };
   }
   if (!txt.ok && !cname.ok) {
@@ -459,7 +437,7 @@ async function ownershipStep(
       expected,
       actual,
       problem: "unknown",
-      fix: "暂时无法检查 DNS，请稍后重试。",
+      fix: "暂时查不到 DNS，稍后再试。",
     };
   }
   return {
@@ -468,7 +446,7 @@ async function ownershipStep(
     expected,
     actual,
     problem: "missing",
-    fix: `在 DNS 添加 TXT ${record.name} → ${record.value}。先等 5 分钟；如果状态仍是等待验证再加。`,
+    fix: "加一条 TXT。",
   };
 }
 
@@ -490,17 +468,20 @@ export async function runDomainCheck(
   }
 
   const provider = await detectProvider(raw.hostname, deps.fetch);
-  const [traffic, dcv, ownership] = await Promise.all([
+  const [traffic, dcv] = await Promise.all([
     trafficStep(raw, provider, deps.fetch),
-    dcvStep(raw, provider, deps.fetch),
-    ownershipStep(raw, deps.fetch),
+    dcvStep(raw, deps.fetch),
   ]);
+  // 归属验证只是「一直不生效」时的备用路径：访问已通、hostname 还没 active 才展示。
+  // 它给建议、不改结论 —— 下面的汇总只看 traffic / dcv。
+  const ownership = traffic.status === "done" ? await ownershipStep(raw, deps.fetch) : null;
   const steps = [traffic, dcv, ...(ownership ? [ownership] : [])];
 
-  const manual = steps.some((s) => s.status === "manual");
-  const todo = steps.some((s) => s.status === "todo");
-  const unknown = steps.some((s) => s.status === "unknown");
-  const waiting = steps.some((s) => s.status === "wait");
+  const blocking = [traffic, dcv];
+  const manual = blocking.some((s) => s.status === "manual");
+  const todo = blocking.some((s) => s.status === "todo");
+  const unknown = blocking.some((s) => s.status === "unknown");
+  const waiting = blocking.some((s) => s.status === "wait");
   const active = raw.hostname_status === "active" && raw.cert_status === "active";
 
   let status: DomainStatus;

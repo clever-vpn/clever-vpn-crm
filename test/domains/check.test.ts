@@ -110,7 +110,7 @@ describe("runDomainCheck", () => {
     expect(check.steps.map((s) => s.status)).toEqual(["done", "done"]);
   });
 
-  it("记录都没加 ⇒ needs_action，并给出添加指令", async () => {
+  it("记录都没加 ⇒ needs_action，且不展示归属验证（备用步骤）", async () => {
     const check = await runDomainCheck(
       raw({
         state: "pending",
@@ -141,10 +141,48 @@ describe("runDomainCheck", () => {
     );
     expect(check.status).toBe("needs_action");
     expect(check.provider).toBe("other");
-    expect(check.steps.map((s) => s.status)).toEqual(["todo", "todo", "todo"]);
-    expect(check.steps[0]?.fix).toContain("添加 CNAME");
+    expect(check.steps.map((s) => s.id)).toEqual(["traffic", "dcv"]);
+    expect(check.steps.map((s) => s.status)).toEqual(["todo", "todo"]);
+    expect(check.steps[0]?.fix).toContain("CNAME");
     expect(check.steps[1]?.fix).toContain("CNAME");
-    expect(check.steps[2]?.fix).toContain("TXT");
+  });
+
+  it("访问已通但 hostname 还没 active ⇒ 才出现归属验证，且不拉成 needs_action", async () => {
+    const check = await runDomainCheck(
+      raw({
+        state: "pending",
+        hostname_status: "pending",
+        cert_status: "active",
+        dns: {
+          target: "origin-site.clever-vpn.org",
+          ownership: {
+            type: "TXT",
+            name: "_cf-custom-hostname.www.brand.com",
+            value: "token-1",
+          },
+          dcv: [
+            {
+              type: "CNAME",
+              name: "_acme-challenge.www.brand.com",
+              value: "www.brand.com.abc.dcv.cloudflare.com",
+            },
+          ],
+        },
+      }),
+      {
+        fetch: fakeFetch({
+          head: 200,
+          dns: [
+            answer("www.brand.com", "NS", "ada.ns.cloudflare.com"),
+            answer("www.brand.com", "CNAME", "origin-site.clever-vpn.org"),
+            answer("_acme-challenge.www.brand.com", "CNAME", "www.brand.com.abc.dcv.cloudflare.com"),
+          ],
+        }),
+      },
+    );
+    const ownership = check.steps.find((s) => s.id === "ownership");
+    expect(ownership?.status).toBe("todo");
+    expect(check.status).toBe("wait");
   });
 
   it("流量 CNAME 指向错 ⇒ wrong_target", async () => {
@@ -218,7 +256,47 @@ describe("runDomainCheck", () => {
       },
     );
     expect(check.steps[1]?.problem).toBe("wrong_type");
-    expect(check.steps[1]?.fix).toContain("CNAME 和 TXT 不能同名共存");
+    expect(check.steps[1]?.fix).toContain("删掉 TXT");
+  });
+
+  it("续期记录已加但还没生效 ⇒ wait，且不给「怎么改」", async () => {
+    const check = await runDomainCheck(
+      raw({ state: "pending", hostname_status: "pending", cert_status: "pending_validation" }),
+      {
+        fetch: fakeFetch({
+          head: 200,
+          dns: [
+            answer("www.brand.com", "NS", "ada.ns.cloudflare.com"),
+            answer("www.brand.com", "CNAME", "origin-site.clever-vpn.org"),
+            answer("_acme-challenge.www.brand.com", "CNAME", "www.brand.com.abc.dcv.cloudflare.com"),
+          ],
+        }),
+      },
+    );
+    const dcv = check.steps.find((s) => s.id === "dcv");
+    expect(dcv?.status).toBe("wait");
+    expect(dcv?.fix).toBeNull();
+  });
+
+  it("Cloudflare 里是 A/AAAA ⇒ 明确要求删掉现有记录", async () => {
+    const check = await runDomainCheck(
+      raw({ state: "pending", hostname_status: "pending", cert_status: "pending_validation" }),
+      {
+        fetch: fakeFetch({
+          head: 522,
+          dns: [
+            answer("www.brand.com", "NS", "ada.ns.cloudflare.com"),
+            answer("www.brand.com", "A", "104.21.31.247"),
+            answer("www.brand.com", "AAAA", "2606:4700:3032::6815:1ff7"),
+          ],
+        }),
+      },
+    );
+    const traffic = check.steps[0];
+    expect(traffic?.problem).toBe("proxy");
+    expect(traffic?.status).toBe("todo");
+    expect(traffic?.fix).toContain("删掉");
+    expect(traffic?.fix).toContain("A 记录");
   });
 
   it("CNAME 后面的 target TXT 不算租户记录", async () => {

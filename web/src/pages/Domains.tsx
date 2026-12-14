@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import {
   Alert,
   Button,
+  Collapse,
   Form,
   Input,
   Modal,
@@ -30,10 +31,11 @@ import {
 } from "../api";
 
 /**
- * 域名：提交域名 → 按「状态检查」里的步骤做一次 DNS 设置。
+ * 域名：提交域名 → 按「状态检查」的卡片加 DNS 记录。
  *
+ * 状态页是**操作卡不是说明书**：一条记录一行、每步一句动作，已完成折成一行。
  * 检查全部在 CRM：cf-api 只提供绑定和原始 CF 状态。页面只留两个动作：
- * 状态检查 / 删除；不再有解析记录、重新验证、刷新状态。
+ * 状态检查 / 删除；解析明细收进「查看详情」（给客服截图用）。
  */
 const STATUS_META: Record<DomainStatus, { color: string; text: string }> = {
   pending_check: { color: "default", text: "待检查" },
@@ -54,16 +56,26 @@ const STEP_META: Record<StepStatus, { color: string; text: string }> = {
 };
 
 const STEP_TITLE: Record<DomainCheckStep["id"], string> = {
-  traffic: "网站访问记录",
-  dcv: "证书续期记录",
-  ownership: "域名归属验证",
+  traffic: "访问记录",
+  dcv: "证书验证",
+  ownership: "归属验证",
 };
 
-const PROVIDER_LABEL: Record<DnsProvider, string> = {
-  cloudflare: "Cloudflare",
-  other: "其他 DNS",
-  unknown: "未识别",
-};
+/** 在哪儿改：两条记录在同一个控制台，所以只写一次、放横幅里 */
+const whereLine = (provider: DnsProvider): string =>
+  provider === "cloudflare"
+    ? "在 Cloudflare → DNS → Records 添加，然后点「重新检查」。"
+    : provider === "other"
+      ? "在你的 DNS 服务商 → 解析设置 添加，然后点「重新检查」。"
+      : "添加后点「重新检查」。";
+
+/** 代理要求只跟「哪一步 + 谁的 DNS」有关 */
+function proxyOf(id: DomainCheckStep["id"], provider: DnsProvider): string | null {
+  if (provider !== "cloudflare") return null;
+  if (id === "traffic") return "橙云";
+  if (id === "dcv") return "灰云";
+  return null;
+}
 
 const errText = (e: unknown, fallback: string): string =>
   e instanceof ApiError && e.message ? e.message : fallback;
@@ -82,20 +94,26 @@ const fmtDate = (iso: string | null): string => {
   return Number.isNaN(d.getTime()) ? "—" : d.toLocaleDateString();
 };
 
-const copy = (text: string): void => {
-  if (!navigator.clipboard) {
-    message.info(text);
-    return;
-  }
-  void navigator.clipboard
-    .writeText(text)
-    .then(() => message.success("已复制"))
-    .catch(() => message.error("复制失败，请手动选中"));
-};
-
 /** 只做即时提示；权威校验在 cf-api（这里放宽，避免误伤 punycode / 长域名） */
 const HOST_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/;
 
+/** 一条记录 = 一行：类型 主机 → 值 [复制] + 代理 chip */
+function RecordRow({ record, proxy }: { record: DomainDnsRecord; proxy: string | null }) {
+  return (
+    <Space size={6} wrap align="center">
+      <Typography.Text
+        code
+        copyable={{ text: record.value, tooltips: ["复制", "已复制"] }}
+        style={{ wordBreak: "break-all", fontSize: 13 }}
+      >
+        {record.type} {record.name} → {record.value}
+      </Typography.Text>
+      {proxy && <Tag style={{ marginInlineEnd: 0 }}>{proxy}</Tag>}
+    </Space>
+  );
+}
+
+/** 给客服看的原始解析结果；默认收起，不占正文 */
 function DnsTable({ records }: { records: DomainDnsRecord[] }) {
   return (
     <Table
@@ -115,82 +133,76 @@ function DnsTable({ records }: { records: DomainDnsRecord[] }) {
           dataIndex: "value",
           render: (v: string) => <code style={{ wordBreak: "break-all" }}>{v}</code>,
         },
-        {
-          title: "",
-          key: "copy",
-          width: 70,
-          render: (_: unknown, r: DomainDnsRecord) => (
-            <Button size="small" onClick={() => copy(r.value)}>
-              复制
-            </Button>
-          ),
-        },
       ]}
     />
   );
 }
 
-function StepCard({ step }: { step: DomainCheckStep }) {
-  const meta = STEP_META[step.status];
-  const isDone = step.status === "done";
-  const proxyOnly =
-    step.id === "traffic" &&
-    step.status === "done" &&
-    step.actual.some((r) => r.type === "A" || r.type === "AAAA") &&
-    !step.actual.some((r) => r.type === "CNAME");
+function DetailTables({ steps }: { steps: DomainCheckStep[] }) {
+  const withActual = steps.filter((s) => s.actual.length > 0);
+  if (withActual.length === 0) return null;
   return (
-    <div
-      style={{
-        border: "1px solid #e8ebf0",
-        borderRadius: 8,
-        padding: 14,
-        background: "#fff",
-      }}
-    >
-      <Space align="center" style={{ marginBottom: 8 }}>
+    <Space direction="vertical" size={10} style={{ width: "100%" }}>
+      {withActual.map((s) => (
+        <div key={s.id}>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            {STEP_TITLE[s.id]}
+          </Typography.Text>
+          <DnsTable records={s.actual} />
+        </div>
+      ))}
+    </Space>
+  );
+}
+
+/**
+ * 一张操作卡：一行记录 + 一句动作。
+ * 已完成 / 等生效折成一行 —— 状态页是操作指引，不是说明书。
+ */
+function StepCard({
+  step,
+  index,
+  kind,
+  provider,
+}: {
+  step: DomainCheckStep;
+  index?: number;
+  kind: DomainKind;
+  provider: DnsProvider;
+}) {
+  const title =
+    step.id === "traffic" && kind === "crm" ? "后台访问记录" : STEP_TITLE[step.id];
+
+  if (step.status === "done" || step.status === "wait") {
+    return (
+      <Space size={8} align="center" style={{ color: "#8c8c8c", fontSize: 13 }}>
+        {index !== undefined && <span>{index}</span>}
+        <span>{title}</span>
+        <Typography.Text type={step.status === "done" ? "success" : "secondary"} style={{ fontSize: 12 }}>
+          {step.status === "done" ? "✓" : "等生效"}
+        </Typography.Text>
+      </Space>
+    );
+  }
+
+  const meta = STEP_META[step.status];
+  return (
+    <div style={{ border: "1px solid #e8ebf0", borderRadius: 8, padding: "10px 12px", background: "#fff" }}>
+      <Space size={8} wrap align="center">
         <Typography.Text strong>
-          {STEP_TITLE[step.id]}
+          {index !== undefined ? `${index} ` : ""}
+          {title}
         </Typography.Text>
         <Tag color={meta.color}>{meta.text}</Tag>
       </Space>
-
       {step.expected && (
-        <div style={{ marginBottom: 8 }}>
-          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            需要这条记录
-          </Typography.Text>
-          <DnsTable records={[step.expected]} />
+        <div style={{ marginTop: 6 }}>
+          <RecordRow record={step.expected} proxy={proxyOf(step.id, provider)} />
         </div>
       )}
-
-      {step.actual.length > 0 && (
-        <div style={{ marginBottom: 8 }}>
-          {proxyOnly ? (
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              已通过 Cloudflare 代理访问；A/AAAA 是公开 DNS 的解析结果，不是你在 DNS 里新增的记录。
-            </Typography.Text>
-          ) : (
-            <>
-              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                DNS 解析结果
-              </Typography.Text>
-              <DnsTable records={step.actual} />
-            </>
-          )}
-        </div>
-      )}
-
-      {!isDone && step.fix && (
-        <Alert
-          type={step.status === "manual" || step.status === "unknown" ? "warning" : "info"}
-          showIcon
-          message="怎么改"
-          description={step.fix}
-        />
-      )}
-      {isDone && (
-        <Typography.Text type="success" style={{ fontSize: 12 }}>
-          已完成，不需要再操作。
+      {step.fix && (
+        <Typography.Text type="warning" style={{ display: "block", marginTop: 6, fontSize: 12 }}>
+          {step.fix}
         </Typography.Text>
       )}
     </div>
@@ -198,17 +210,18 @@ function StepCard({ step }: { step: DomainCheckStep }) {
 }
 
 function CheckModal({
-  hostname,
+  domain,
   onClose,
   onChanged,
 }: {
-  hostname: string | null;
+  domain: DomainView | null;
   onClose: () => void;
   onChanged: () => void;
 }) {
   const [check, setCheck] = useState<DomainCheck | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const hostname = domain?.hostname ?? null;
 
   const run = useCallback(async (host: string) => {
     setLoading(true);
@@ -219,7 +232,7 @@ function CheckModal({
       onChanged();
     } catch (e) {
       setCheck(null);
-      setError(errText(e, "暂时无法检查，请稍后重试"));
+      setError(errText(e, "暂时查不到，稍后重试"));
     } finally {
       setLoading(false);
     }
@@ -235,85 +248,72 @@ function CheckModal({
     void run(hostname);
   }, [hostname, run]);
 
-  const todoCount = check?.steps.filter((s) => s.status === "todo").length ?? 0;
+  const steps = check?.steps ?? [];
+  // 归属验证只是「一直不生效」时的备用，不参与步骤序号与“还差几条”
+  const main = steps.filter((s) => s.id !== "ownership");
+  const ownershipStep = steps.find((s) => s.id === "ownership") ?? null;
+  const todoCount = main.filter((s) => s.status === "todo").length;
+  const kind = (domain?.kind ?? "site") as DomainKind;
+  const provider: DnsProvider = check?.provider ?? "unknown";
 
   const banner = (() => {
     if (!check) {
       return error ? (
-        <Alert type="error" showIcon message="暂时无法检查" description={error} />
+        <Alert type="error" showIcon message="暂时查不到" description={error} />
       ) : (
-        <Alert type="info" showIcon message="正在检查…" description="正在查询 Cloudflare 状态和 DNS 记录。" />
+        <Alert type="info" showIcon message="正在检查…" />
       );
     }
-    if (check.status === "ready") {
-      return (
-        <Alert
-          type="success"
-          showIcon
-          message="设置已完成，域名已生效"
-          description={
-            check.cert_expires_at
-              ? `证书有效期至 ${fmtDate(check.cert_expires_at)}；到期会自动续期，不需要再操作。`
-              : "证书到期会自动续期，不需要再操作。"
-          }
-        />
-      );
+    switch (check.status) {
+      case "ready":
+        return (
+          <Alert
+            type="success"
+            showIcon
+            message="已生效"
+            description={
+              check.cert_expires_at
+                ? `证书 ${fmtDate(check.cert_expires_at)} 到期，自动续期`
+                : "证书到期会自动续期"
+            }
+          />
+        );
+      case "needs_action":
+        return (
+          <Alert
+            type="info"
+            showIcon
+            message={`还差 ${todoCount} 条记录`}
+            description={whereLine(provider)}
+          />
+        );
+      case "wait":
+        return (
+          <Alert
+            type="info"
+            showIcon
+            message="已添加，等 1–5 分钟生效"
+            description={ownershipStep ? "一直不生效？展开下面的归属验证。" : undefined}
+          />
+        );
+      case "manual":
+        return (
+          <Alert type="warning" showIcon message="需要我们来处理" description="请联系客服，不要动现有记录。" />
+        );
+      case "failed":
+        return (
+          <Alert type="error" showIcon message="验证失败" description="把下面的记录发给客服。" />
+        );
+      default:
+        return <Alert type="info" showIcon message="暂时查不到" description="稍后点「重新检查」。" />;
     }
-    if (check.status === "needs_action") {
-      return (
-        <Alert
-          type="info"
-          showIcon
-          message={`还需要完成 ${todoCount || "几"} 步`}
-          description="按下面每步的「怎么改」操作，然后点「重新检查」。"
-        />
-      );
-    }
-    if (check.status === "wait") {
-      return (
-        <Alert
-          type="info"
-          showIcon
-          message="记录已检测到，正在等待生效"
-          description="通常几分钟；稍后点「重新检查」。"
-        />
-      );
-    }
-    if (check.status === "manual") {
-      return (
-        <Alert
-          type="warning"
-          showIcon
-          message="需要平台处理"
-          description="请联系客服，不要删除现有 DNS 记录。"
-        />
-      );
-    }
-    if (check.status === "failed") {
-      return (
-        <Alert
-          type="error"
-          showIcon
-          message="验证失败"
-          description="请联系客服，并把下面的记录提供给客服。"
-        />
-      );
-    }
-    return (
-      <Alert
-        type="info"
-        showIcon
-        message="暂时无法检查"
-        description="请稍后点「重新检查」。"
-      />
-    );
   })();
 
   return (
     <Modal
-      open={hostname !== null}
+      open={domain !== null}
       title={hostname ? `域名状态 · ${hostname}` : "域名状态"}
-      width={820}
+      width={720}
       onCancel={onClose}
       footer={
         <Space>
@@ -332,16 +332,29 @@ function CheckModal({
     >
       <Space direction="vertical" size="middle" style={{ width: "100%" }}>
         {banner}
-        {check && (
-          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            当前按 {PROVIDER_LABEL[check.provider]} 生成步骤；DNS 服务商是自动判断的。
-          </Typography.Text>
+        {check &&
+          main.map((step, i) => (
+            <StepCard key={step.id} step={step} index={i + 1} kind={kind} provider={provider} />
+          ))}
+        {ownershipStep && (
+          <Collapse
+            ghost
+            size="small"
+            items={[
+              {
+                key: "ownership",
+                label: "还没生效？补一条归属记录",
+                children: <StepCard step={ownershipStep} kind={kind} provider={provider} />,
+              },
+            ]}
+          />
         )}
-        {check?.steps.map((step) => <StepCard key={step.id} step={step} />)}
-        {check && check.steps.length === 0 && (
-          <Typography.Text type="secondary">
-            暂时读不到 Cloudflare 的域名详情；请稍后重新检查，或联系客服。
-          </Typography.Text>
+        {check && steps.some((s) => s.actual.length > 0) && (
+          <Collapse
+            ghost
+            size="small"
+            items={[{ key: "detail", label: "查看详情", children: <DetailTables steps={steps} /> }]}
+          />
         )}
       </Space>
     </Modal>
@@ -424,7 +437,7 @@ export default function Domains() {
   const [data, setData] = useState<DomainsView | null>(null);
   const [loading, setLoading] = useState(true);
   const [addOpen, setAddOpen] = useState(false);
-  const [checkHost, setCheckHost] = useState<string | null>(null);
+  const [checkTarget, setCheckTarget] = useState<DomainView | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -449,7 +462,7 @@ export default function Domains() {
     try {
       await api.removeDomain(hostname);
       message.success("已删除");
-      if (checkHost === hostname) setCheckHost(null);
+      if (checkTarget?.hostname === hostname) setCheckTarget(null);
       await load();
     } catch (e) {
       message.error(errText(e, "删除失败"));
@@ -474,8 +487,8 @@ export default function Domains() {
       <Alert
         type="info"
         showIcon
-        message="添加域名后，按「状态检查」里的步骤完成一次 DNS 设置"
-        description="设置完成后不需要再操作；之后随时可以点「状态检查」确认状态。原来的默认地址一直可用。"
+        message="添加域名后，按「状态检查」加两条 DNS 记录"
+        description="加完点「重新检查」。原来的默认地址一直可用。"
       />
 
       {data?.defaults && (
@@ -548,7 +561,7 @@ export default function Domains() {
             width: 200,
             render: (_: unknown, d) => (
               <Space size={4}>
-                <Button size="small" onClick={() => setCheckHost(d.hostname)}>
+                <Button size="small" onClick={() => setCheckTarget(d)}>
                   状态检查
                 </Button>
                 <Popconfirm
@@ -572,14 +585,14 @@ export default function Domains() {
         open={addOpen}
         onClose={() => setAddOpen(false)}
         onCreated={(domain) => {
-          setCheckHost(domain.hostname);
+          setCheckTarget(domain);
           void load();
         }}
       />
 
       <CheckModal
-        hostname={checkHost}
-        onClose={() => setCheckHost(null)}
+        domain={checkTarget}
+        onClose={() => setCheckTarget(null)}
         onChanged={handleCheckChanged}
       />
     </Space>
