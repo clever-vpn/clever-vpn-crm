@@ -1,6 +1,6 @@
 ---
 name: white-label-crm
-description: **WORKFLOW SKILL** — 把 clever-vpn-crm fork 到自己的 Cloudflare 账号并用 GitHub Actions 部署上线。USE FOR: 部署/升级 CRM、`deploy` 工作流 skipped 或报 `Authentication error`、`/__version` 里 tenant 不对、不知道要配哪些 Secrets/Variables、想给 CRM 绑自定义域名、D1 建库/备份。DO NOT USE FOR: 改 CRM 业务代码（那是改项目本身）、App 出包（用 `white-label-app`）、cf-api 平台侧配置、契约正文（在 clever-vpn-docs）。INVOKES: GitHub 仓库 Settings、Actions 工作流、`curl` 验证、`wrangler d1 export`。
+description: **WORKFLOW SKILL** — 把 clever-vpn-crm fork 到自己的 Cloudflare 账号并用 GitHub Actions 部署上线。USE FOR: 部署/升级 CRM、`deploy` 工作流 skipped 或报 `Authentication error`、`/__version` 里 tenant 不对、不知道要配哪些 Secrets/Variables、想给 CRM 绑自定义域名、D1 建库/备份。DO NOT USE FOR: 改 CRM 业务代码（那是改项目本身）、App 出包（用 `white-label-app`）、cf-api 平台侧配置、契约正文（由内部维护）。INVOKES: GitHub 仓库 Settings、Actions 工作流、`curl` 验证、`wrangler d1 export`。
 ---
 
 # 白标 CRM 部署（租户视角）

@@ -1,17 +1,9 @@
-# CRM ⇄ cf-api 契约（指针）
+# CRM ⇄ cf-api 契约（实现侧须知）
 
 Last updated: 2026-11-26
 
-**契约正文不在本仓库。** 权威源：
-
-- [`clever-vpn-docs/docs/contracts/services/cf-api/crm.md`](https://github.com/clever-vpn/clever-vpn-docs/blob/main/docs/contracts/services/cf-api/crm.md)
-  —— 认证、`customers` 字段与可写性、激活码语义、错误码、限流、缺口清单。
-- [`clever-vpn-docs/docs/contracts/services/crm/clients.md`](https://github.com/clever-vpn/clever-vpn-docs/blob/main/docs/contracts/services/crm/clients.md)
-  —— 终端客户端（App + Site）与 CRM 的协议：注册/付费/取码（`/api/app/v1`，✅），许可仍只由 cf-api 签发。
-- [`clever-vpn-docs/docs/contracts/README.md`](https://github.com/clever-vpn/clever-vpn-docs/blob/main/docs/contracts/README.md)
-  —— 状态图例与版本策略（API 路径版本：路径内只加不改）。
-
-本仓库**不复制契约正文**：两处维护必然漂移。这里只记录"实现侧须知"。
+**契约正文不在本仓库，也不随本仓库发布。** 这里只记录"实现侧须知"：认证、`customers` 字段与可写性、
+激活码语义、错误码、限流等由平台侧维护。
 
 ## 实现侧须知
 
@@ -19,7 +11,7 @@ Last updated: 2026-11-26
 |---|---|
 | 契约版本 | 终端 API 的版本 = 路径 `/api/app/v1`（只加不改）；`GET /__version` 只回 `crm_version`，不参与协商；`/meta.crm_id` 是实例 UUID（构建期门禁用） |
 | 客户端 | **终端客户端（App + Site）调同一批 `/api/app/v1`**；只用 `Authorization: Bearer`，不用 Cookie |
-| Studio 绑定（App） | `POST /api/studio/app-bind`：只认 `Authorization: Bearer aacc_…`（CRM 入场时签，14 天，标签 `app-access/v1`，只对这个端点有效），验签 + `aud` + **tenant 一致**后写 `settings.app.repo` / `app.bound_at`。契约：[`services/crm/app-studio.md`](https://github.com/clever-vpn/clever-vpn-docs/blob/main/docs/contracts/services/crm/app-studio.md) §3.2；身份基底 `studio-identity.md` §2.1.2 |
+| Studio 绑定（App） | `POST /api/studio/app-bind`：只认 `Authorization: Bearer aacc_…`（CRM 入场时签，14 天，标签 `app-access/v1`，只对这个端点有效），验签 + `aud` + **tenant 一致**后写 `settings.app.repo` / `app.bound_at`。契约：内部 `services/crm/app-studio` §3.2；身份基底 `studio-identity` §2.1.2 |
 | 终端接口 | `/api/app/v1/*`（✅ 登录/套餐/报价/下单/订阅/邀请/礼包/时间线已实现）；契约见 `clients`（`clients.md`），版本由路径承载 |
 | 用户视角视图 | **全部「CRM 出文案/形式、客户端只渲染」**：`GET /me/timeline`（`title`/`delta_text`/`tone`；`settle`/`hold` 不进）、`GET /orders`（`title`/`amount_text`/`status_text`/`tag`/`tag_tone`/`next_poll_after_ms`）、`GET /me/gifts`（`state`/`status_text`/`rewards_text`/`claimable`/`claim_action`/`empty_text`）、`POST /me/gifts/{id}/claim`（`ok`/`state`/`result_text`）、`GET /subscription`（`status`/`reason`/`status_text`/`tag`/`tag_tone`/`next_reset_at`/`code`） |
 | 站点 / 官网 | Site 与 App 共用同一批端点（Bearer + localStorage）；没有 `GET /support`，客服地址由 `app.json.links.support` 构建期固定 |
@@ -78,5 +70,5 @@ Last updated: 2026-11-26
 | Webhook + `X-CRM-Signature` | 未实现 |
 | `GET /platform/meta` 版本协商 | 未实现 |
 
-新增能力一律先改 `clever-vpn-docs` 的契约，再改这里。
+新增能力一律先改内部契约，再改这里。
 

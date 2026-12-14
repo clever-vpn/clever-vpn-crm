@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安全漏洞
+    url: https://github.com/clever-vpn/clever-vpn-crm/security/advisories/new
+    about: 请不要在公开 issue 中报告漏洞，见 SECURITY.md
+  - name: 自托管指南
+    url: https://github.com/clever-vpn/clever-vpn-crm/blob/main/docs/self-host.md
+    about: 部署、Secrets / Variables、邮件与站点配置
