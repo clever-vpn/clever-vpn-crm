@@ -35,7 +35,7 @@ import {
  *
  * 状态页是**操作卡不是说明书**：一条记录一行、每步一句动作，已完成折成一行。
  * 检查全部在 CRM：cf-api 只提供绑定和原始 CF 状态。页面只留两个动作：
- * 状态检查 / 删除；解析明细收进「查看详情」（给客服截图用）。
+ * 状态检查 / 删除；解析明细只在排障态显示。
  */
 const STATUS_META: Record<DomainStatus, { color: string; text: string }> = {
   pending_check: { color: "default", text: "待检查" },
@@ -56,7 +56,7 @@ const STEP_META: Record<StepStatus, { color: string; text: string }> = {
 };
 
 const STEP_TITLE: Record<DomainCheckStep["id"], string> = {
-  traffic: "访问记录",
+  traffic: "域名指向",
   dcv: "证书验证",
   ownership: "归属验证",
 };
@@ -97,23 +97,32 @@ const fmtDate = (iso: string | null): string => {
 /** 只做即时提示；权威校验在 cf-api（这里放宽，避免误伤 punycode / 长域名） */
 const HOST_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/;
 
-/** 一条记录 = 一行：类型 主机 → 值 [复制] + 代理 chip */
+/** 一条记录 = 一行：类型 主机 → 值，**主机与记录值各自可复制** */
 function RecordRow({ record, proxy }: { record: DomainDnsRecord; proxy: string | null }) {
   return (
     <Space size={6} wrap align="center">
+      <Tag style={{ marginInlineEnd: 0 }}>{record.type}</Tag>
       <Typography.Text
         code
-        copyable={{ text: record.value, tooltips: ["复制", "已复制"] }}
+        copyable={{ text: record.name, tooltips: ["复制主机记录", "已复制"] }}
+        style={{ fontSize: 13 }}
+      >
+        {record.name}
+      </Typography.Text>
+      <span style={{ color: "#8c8c8c" }}>→</span>
+      <Typography.Text
+        code
+        copyable={{ text: record.value, tooltips: ["复制记录值", "已复制"] }}
         style={{ wordBreak: "break-all", fontSize: 13 }}
       >
-        {record.type} {record.name} → {record.value}
+        {record.value}
       </Typography.Text>
       {proxy && <Tag style={{ marginInlineEnd: 0 }}>{proxy}</Tag>}
     </Space>
   );
 }
 
-/** 给客服看的原始解析结果；默认收起，不占正文 */
+/** 给客服看的原始解析结果：只在排障态（failed / manual / unknown）出现 */
 function DnsTable({ records }: { records: DomainDnsRecord[] }) {
   return (
     <Table
@@ -156,51 +165,54 @@ function DetailTables({ steps }: { steps: DomainCheckStep[] }) {
 }
 
 /**
- * 一张操作卡：一行记录 + 一句动作。
- * 已完成 / 等生效折成一行 —— 状态页是操作指引，不是说明书。
+ * 一张操作卡：记录行 +（需要动手时）一句动作。
+ *
+ * 记录行在所有状态都显示 —— 验证通过后租户仍要对照自己配了什么、换 DNS 时照抄。
+ * 状态只决定两件事：左侧是标签还是 ✓/等生效，要不要给动作句。
  */
 function StepCard({
   step,
   index,
-  kind,
   provider,
 }: {
   step: DomainCheckStep;
   index?: number;
-  kind: DomainKind;
   provider: DnsProvider;
 }) {
-  const title =
-    step.id === "traffic" && kind === "crm" ? "后台访问记录" : STEP_TITLE[step.id];
+  const actionable = step.status === "todo" || step.status === "manual" || step.status === "unknown";
+  const title = STEP_TITLE[step.id];
 
-  if (step.status === "done" || step.status === "wait") {
-    return (
-      <Space size={8} align="center" style={{ color: "#8c8c8c", fontSize: 13 }}>
-        {index !== undefined && <span>{index}</span>}
-        <span>{title}</span>
-        <Typography.Text type={step.status === "done" ? "success" : "secondary"} style={{ fontSize: 12 }}>
-          {step.status === "done" ? "✓" : "等生效"}
-        </Typography.Text>
-      </Space>
-    );
-  }
-
-  const meta = STEP_META[step.status];
   return (
-    <div style={{ border: "1px solid #e8ebf0", borderRadius: 8, padding: "10px 12px", background: "#fff" }}>
+    <div
+      style={
+        actionable
+          ? { border: "1px solid #e8ebf0", borderRadius: 8, padding: "10px 12px", background: "#fff" }
+          : { padding: "4px 2px", color: "#8c8c8c" }
+      }
+    >
       <Space size={8} wrap align="center">
-        <Typography.Text strong>
+        <Typography.Text strong={actionable} type={actionable ? undefined : "secondary"}>
           {index !== undefined ? `${index} ` : ""}
           {title}
         </Typography.Text>
-        <Tag color={meta.color}>{meta.text}</Tag>
+        {step.status === "done" && (
+          <Typography.Text type="success" style={{ fontSize: 12 }}>
+            ✓
+          </Typography.Text>
+        )}
+        {step.status === "wait" && (
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            等生效
+          </Typography.Text>
+        )}
+        {actionable && <Tag color={STEP_META[step.status].color}>{STEP_META[step.status].text}</Tag>}
       </Space>
       {step.expected && (
         <div style={{ marginTop: 6 }}>
           <RecordRow record={step.expected} proxy={proxyOf(step.id, provider)} />
         </div>
       )}
-      {step.fix && (
+      {actionable && step.fix && (
         <Typography.Text type="warning" style={{ display: "block", marginTop: 6, fontSize: 12 }}>
           {step.fix}
         </Typography.Text>
@@ -253,8 +265,11 @@ function CheckModal({
   const main = steps.filter((s) => s.id !== "ownership");
   const ownershipStep = steps.find((s) => s.id === "ownership") ?? null;
   const todoCount = main.filter((s) => s.status === "todo").length;
-  const kind = (domain?.kind ?? "site") as DomainKind;
   const provider: DnsProvider = check?.provider ?? "unknown";
+  // 原始解析值只在排障时给——常态下它长得很像“要你添加的记录”，会误导
+  const showDetail =
+    check !== null &&
+    (check.status === "failed" || check.status === "manual" || check.status === "unknown");
 
   const banner = (() => {
     if (!check) {
@@ -334,7 +349,7 @@ function CheckModal({
         {banner}
         {check &&
           main.map((step, i) => (
-            <StepCard key={step.id} step={step} index={i + 1} kind={kind} provider={provider} />
+            <StepCard key={step.id} step={step} index={i + 1} provider={provider} />
           ))}
         {ownershipStep && (
           <Collapse
@@ -344,16 +359,29 @@ function CheckModal({
               {
                 key: "ownership",
                 label: "还没生效？补一条归属记录",
-                children: <StepCard step={ownershipStep} kind={kind} provider={provider} />,
+                children: <StepCard step={ownershipStep} provider={provider} />,
               },
             ]}
           />
         )}
-        {check && steps.some((s) => s.actual.length > 0) && (
+        {showDetail && steps.some((s) => s.actual.length > 0) && (
           <Collapse
             ghost
             size="small"
-            items={[{ key: "detail", label: "查看详情", children: <DetailTables steps={steps} /> }]}
+            items={[
+              {
+                key: "detail",
+                label: "当前 DNS 解析结果",
+                children: (
+                  <Space direction="vertical" size={8} style={{ width: "100%" }}>
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      这些是你域名现在的实际解析值，不是要你添加的记录。
+                    </Typography.Text>
+                    <DetailTables steps={steps} />
+                  </Space>
+                ),
+              },
+            ]}
           />
         )}
       </Space>
