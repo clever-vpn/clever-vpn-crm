@@ -401,6 +401,8 @@ export const api = {
     const q = new URLSearchParams(range).toString();
     return call<Overview>("GET", `/overview?${q}`);
   },
+  /** 开通预置：铺示例草稿 + 自测网关（幂等，只有全新租户会写入） */
+  seedOnboarding: () => call<{ seeded: boolean; reason?: string }>("POST", "/onboarding/seed"),
   /** 营销报表：按活动核销 / 实收 / 让利（只读） */
   marketingReport: (range: { since: string; until: string }) => {
     const q = new URLSearchParams(range).toString();
@@ -690,6 +692,8 @@ export interface MarketingReport {
 
 export interface Overview {
   window: { since: string; until: string };
+  /** 全新租户：前端据此自动铺一次示例（零点击，失败静默） */
+  onboarding: { needed: boolean };
   customers: { total: number; created_in_window: number };
   subscriptions: { total: number; active: number; expiring_7d: number };
   orders: {

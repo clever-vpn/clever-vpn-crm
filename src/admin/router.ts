@@ -21,6 +21,7 @@ import {
 import { consumeCode, issueCode } from "./email-code";
 import { handleAdminPlans } from "./plans";
 import { handleAdminOverview } from "./overview";
+import { handleAdminOnboarding } from "./onboarding";
 import { handleAdminMarketingReport } from "./marketing-report";
 import { handleAdminGateways } from "./gateways";
 import { handleAdminGatewayAi } from "./gateway-ai";
@@ -493,6 +494,10 @@ export async function handleAdminApi(
   // ── 概览（客户 / 订阅 / 订单的聚合计数，首页用）────────────────────
   const overviewResponse = await handleAdminOverview(request, env);
   if (overviewResponse) return overviewResponse;
+
+  // ── 开通预置（全新租户首次进后台，铺示例草稿 + 自测网关）──────────
+  const onboardingResponse = await handleAdminOnboarding(request, env, admin.email);
+  if (onboardingResponse) return onboardingResponse;
 
   // ── 营销报表（按活动聚合核销 / 实收 / 让利；只读）────────────────────
   const marketingReportResponse = await handleAdminMarketingReport(request, env);

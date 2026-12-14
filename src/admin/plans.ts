@@ -90,7 +90,7 @@ async function trialConflict(env: Env, plan: Plan): Promise<string | null> {
   return row ? `已经有免费试用套餐「${row.name}」（${row.id}）；全库只能有一个，请先取消它的试用标记` : null;
 }
 
-async function insertPlan(env: Env, plan: Plan): Promise<void> {
+export async function insertPlan(env: Env, plan: Plan): Promise<void> {
   const now = new Date().toISOString();
   await env.DB.prepare(
     `INSERT INTO plans (id, name, kind, price_minor, currency, licence_limit, term_days, monthly_quota_gb,

@@ -275,7 +275,10 @@ async function trafficStep(
       expected,
       actual,
       problem: "proxy",
-      fix: provider === "cloudflare" ? "CNAME 已对，代理改成橙云。" : "CNAME 已对，但站点打不开。",
+      fix:
+        provider === "cloudflare"
+          ? "CNAME 已对，代理改成橙云。"
+          : "CNAME 已对，但站点打不开；如果开了 CDN 加速，请先关掉。",
     };
   }
 

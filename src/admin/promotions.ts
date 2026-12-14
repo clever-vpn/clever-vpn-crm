@@ -50,7 +50,7 @@ async function audit(env: Env, actor: string, action: string, target: string, de
 const PLAN_KINDS = new Set(["period", "traffic", "addon"]);
 
 /** 输入 → 归一后的字段；错误一次性全返回（后台表单喜欢一次看全） */
-function validate(input: Record<string, unknown>): { ok: true; value: PromotionInput } | { ok: false; errors: string[] } {
+export function validate(input: Record<string, unknown>): { ok: true; value: PromotionInput } | { ok: false; errors: string[] } {
   const errors: string[] = [];
   const str = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
   const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
@@ -232,7 +232,7 @@ interface PromotionInput {
   referee_reward_value: number | null;
 }
 
-async function insertPromotion(env: Env, input: PromotionInput, status: "draft" | "active"): Promise<number> {
+export async function insertPromotion(env: Env, input: PromotionInput, status: "draft" | "active"): Promise<number> {
   const now = new Date().toISOString();
   const res = await env.DB.prepare(
     `INSERT INTO promotions (auto_apply, name, kind, benefit_type, benefit_value, min_subtotal_minor,
