@@ -22,25 +22,9 @@ import { handleAdminApi, readAdminSession } from "./admin/router";
 import { handlePayRoutes } from "./payments/routes";
 import { verifySiteAccess } from "./site/access";
 import { handleAppBind, handleAppContext } from "./app/binding";
-import { siteMeta } from "./site/meta";
-import { ENGINE_ID, ENGINE_SOURCE } from "./site/engine.generated";
-import { CHECK_ID, CHECK_SOURCE } from "./site/check.meta.generated";
-import { GUIDANCE_ID, GUIDANCE_MD } from "./site/guidance";
-import { SDK_JS, SDK_VERSION } from "./site/sdk";
-import { buildScope, normalizeDraftSettings, settingsShaOf } from "./site/settings";
-import type { DraftSettings } from "./site/settings";
-import { templateOf } from "./site/templates";
-import { ingestTemplate, type TemplateInput } from "./site/template-ingest";
-import { sampleDataOf, sampleRawOf } from "./site/sample";
-import { ALLOWED_EXT } from "./site/render-site";
-import { latestRelease, publishSite } from "./site/publish";
-import { SITE_LIMITS } from "./site/limits";
-import {
-  checkTemplatePath,
-  contentTypeOfPath,
-  storeTemplate,
-} from "./site/template-store";
-import { checkUploadId, stagingKey, stagingPrefix } from "./site/template-ingest";
+import { buildStarter, listReleases, releaseOf, sourceOfRelease, packageAsset, publishV2, rollbackV2 } from "./site/v2";
+import { checkTemplatePath, contentTypeOfPath } from "./site/template-store";
+import { checkUploadId, stagingKey } from "./site/template-ingest";
 import { handleStudioTicket } from "./site/studio-ticket";
 import { retryProvisioning } from "./platform/provision";
 import { runSettlement } from "./subscriptions/store";
@@ -190,94 +174,6 @@ export default {
       if (payResponse) return payResponse;
     }
 
-    /**
-     * 平台的数据契约：字段清单 + 契约版本 + 渲染引擎版本。
-     *
-     * 放在 `/api/` 那一串前面，是因为它**不读库也不要鉴权** —— 它是平台能力的广告，
-     * 不含任何租户数据（`src/site/meta.ts` 头部解释了为什么不含套餐/订单）。
-     */
-    if (url.pathname === "/api/site/meta") {
-      if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405);
-      return json(siteMeta());
-    }
-
-    /**
-     * 平台资源：与租户无关，公开、纯函数、不读库。
-     *
-     * studio 运行期取：`engine.mjs` 用 Worker Loader 执行，`sdk.js` 注进预览，
-     * `guidance` 进 AI 提示词，`sample-data` 给 L1 假接口。放在鉴权块之前，
-     * 是因为 agent 的 DO 没有 `sacc_`，而它也要跑检查/取知识。
-     */
-    if (url.pathname === "/api/site/engine.mjs") {
-      if (request.method !== "GET" && request.method !== "HEAD") {
-        return json({ error: "method_not_allowed" }, 405);
-      }
-      const etag = `"${ENGINE_ID}"`;
-      if (request.headers.get("if-none-match") === etag) return new Response(null, { status: 304 });
-      return new Response(ENGINE_SOURCE, {
-        headers: {
-          "content-type": "text/javascript; charset=utf-8",
-          etag,
-          "x-engine-id": ENGINE_ID,
-          "cache-control": "public, max-age=60",
-        },
-      });
-    }
-
-    if (url.pathname === "/api/site/sdk.js") {
-      if (request.method !== "GET" && request.method !== "HEAD") {
-        return json({ error: "method_not_allowed" }, 405);
-      }
-      const etag = `"sdk-${SDK_VERSION}"`;
-      if (request.headers.get("if-none-match") === etag) return new Response(null, { status: 304 });
-      return new Response(SDK_JS, {
-        headers: {
-          "content-type": "text/javascript; charset=utf-8",
-          etag,
-          "cache-control": "public, max-age=60",
-        },
-      });
-    }
-
-    if (url.pathname === "/api/site/check.mjs") {
-      if (request.method !== "GET" && request.method !== "HEAD") {
-        return json({ error: "method_not_allowed" }, 405);
-      }
-      const etag = `"${CHECK_ID}"`;
-      if (request.headers.get("if-none-match") === etag) return new Response(null, { status: 304 });
-      return new Response(CHECK_SOURCE, {
-        headers: {
-          "content-type": "text/javascript; charset=utf-8",
-          etag,
-          "x-check-id": CHECK_ID,
-          "cache-control": "public, max-age=60",
-        },
-      });
-    }
-
-    if (url.pathname === "/api/site/guidance") {
-      if (request.method !== "GET" && request.method !== "HEAD") {
-        return json({ error: "method_not_allowed" }, 405);
-      }
-      const etag = `"${GUIDANCE_ID}"`;
-      if (request.headers.get("if-none-match") === etag) return new Response(null, { status: 304 });
-      return new Response(GUIDANCE_MD, {
-        headers: {
-          "content-type": "text/markdown; charset=utf-8",
-          etag,
-          "x-guidance-id": GUIDANCE_ID,
-          "cache-control": "public, max-age=60",
-        },
-      });
-    }
-
-    if (url.pathname === "/api/site/sample-data") {
-      if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405);
-      // 契约生成的假样本：不读租户 settings/plans/orders；同一 CRM 下字节相同。
-      const sample = sampleDataOf();
-      return json({ ...sample, raw: sampleRawOf(sample) });
-    }
-
     if (url.pathname.startsWith("/api/")) {
       await ensureSchema(env.DB);
       // studio 身份：管理员 Cookie 鉴权 → 一次性票据 → `#t=` 跳转
@@ -305,217 +201,93 @@ export default {
         return handleAppContext(request, env, scoped.tenantId);
       }
 
-      /**
-       * studio 用：把草稿设置校验一遍并生成渲染作用域（不落库）。
-       *
-       * 预览、检查、发布前的 `preview.output_sha256` 都用它：`buildScope` 只有一份实现，
-       * 设置也由 CRM 校验。设置本身存在 studio 的草稿里。
-       */
-      if (url.pathname === "/api/site/scope") {
-        if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405);
+      // ── 站点 API v2：studio 渲染；CRM 只存源包/最终 output ──────────────
+      if (url.pathname === "/api/site/v2/starter" && request.method === "GET") {
         const access = await verifySiteAccess(request, env, scoped.tenantId);
         if (!access) return json({ error: "site_access_invalid" }, 401);
-        let body: unknown = {};
         try {
-          body = await request.json();
-        } catch {
-          return json({ error: "invalid_body", message: "body 必须是 JSON" }, 400);
+          const starter = await buildStarter(env, url.origin);
+          return json(starter);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          return json(
+            { error: message === "r2_not_configured" ? "r2_not_configured" : "starter_failed", message },
+            503,
+          );
         }
-        const normalized = normalizeDraftSettings(body);
-        if (!normalized.ok) {
-          return json({ error: normalized.code, message: normalized.message }, 400);
-        }
-        return json({
-          settings: normalized.settings,
-          settings_sha: await settingsShaOf(normalized.settings),
-          scope: buildScope(normalized.settings, "我的站点"),
+      }
+
+      if (url.pathname === "/api/site/v2/releases" && request.method === "GET") {
+        const access = await verifySiteAccess(request, env, scoped.tenantId);
+        if (!access) return json({ error: "site_access_invalid" }, 401);
+        return json({ releases: await listReleases(env, scoped.tenantId) });
+      }
+
+      const v2Source = /^\/api\/site\/v2\/releases\/(\d+)\/source$/.exec(url.pathname);
+      if (v2Source && request.method === "GET") {
+        const access = await verifySiteAccess(request, env, scoped.tenantId);
+        if (!access) return json({ error: "site_access_invalid" }, 401);
+        const pkg = await sourceOfRelease(env, scoped.tenantId, Number(v2Source[1]));
+        if (!pkg) return json({ error: "release_source_not_found" }, 404);
+        return json(pkg);
+      }
+
+      const v2Release = /^\/api\/site\/v2\/releases\/(\d+)$/.exec(url.pathname);
+      if (v2Release && request.method === "GET") {
+        const access = await verifySiteAccess(request, env, scoped.tenantId);
+        if (!access) return json({ error: "site_access_invalid" }, 401);
+        const release = await releaseOf(env, scoped.tenantId, Number(v2Release[1]));
+        if (!release) return json({ error: "release_not_found" }, 404);
+        return json(release);
+      }
+
+      const v2Asset = /^\/api\/site\/v2\/package\/assets\/([0-9a-f]{64})$/.exec(url.pathname);
+      if (v2Asset && request.method === "GET") {
+        const access = await verifySiteAccess(request, env, scoped.tenantId);
+        if (!access) return json({ error: "site_access_invalid" }, 401);
+        const obj = await packageAsset(env, `sha256:${v2Asset[1]}`);
+        if (!obj) return json({ error: "asset_not_found" }, 404);
+        return new Response(obj.body, {
+          headers: {
+            "content-type": obj.httpMetadata?.contentType ?? "application/octet-stream",
+            "cache-control": "public, max-age=300",
+            etag: obj.httpEtag,
+          },
         });
       }
 
-      /**
-       * studio 用：拉一份模板（最近一次发布的模板，或部署自带的默认模板）。
-       *
-       * 与设置同一条凭据；`sha` 用发布时**同一个算法**算 —— 对齐只看 sha，
-       * 版本号是发布记录的事（契约 §1）。
-       */
-      if (url.pathname === "/api/site/template") {
-        if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405);
-        const access = await verifySiteAccess(request, env, scoped.tenantId);
-        if (!access) return json({ error: "site_access_invalid" }, 401);
-        const rawFrom = url.searchParams.get("from");
-        const from = rawFrom === "default" || rawFrom === "release" ? rawFrom : null;
-        if (rawFrom !== null && from === null) {
-          return json({ error: "site_from_invalid", message: "from 只能是 default / release" }, 400);
-        }
-        const tpl = await templateOf(env, scoped.tenantId, from ? { from } : {});
-        if (!tpl) return json({ error: "site_template_missing", message: "模板读取失败" }, 404);
-        return json(tpl);
-      }
-
-      /**
-       * 发布（契约 §5）：**只有这一份实现**。studio 只能"发起"，渲染、写输出、切指针
-       * 全在这里；它没有云凭据，也不该有。
-       *
-       * `apiBase` 用**本请求的 origin**：站点与 CRM 不同域，发上去之后没人能改它。
-       */
-      if (url.pathname === "/api/site/publish") {
-        if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405);
-        const access = await verifySiteAccess(request, env, scoped.tenantId);
-        if (!access) return json({ error: "site_access_invalid" }, 401);
+      if (url.pathname === "/api/site/v2/rollback" && request.method === "POST") {
+        const admin = await readAdminSession(env, request);
+        if (!admin) return json({ error: "unauthorized" }, 401);
         let body: Record<string, unknown> = {};
         try {
           body = (await request.json()) as Record<string, unknown>;
         } catch {
           body = {};
         }
-
-        const apiBase = url.origin;
-        const trigger = body.trigger === "crm" ? "crm" : "studio";
-        const files = Array.isArray(body.files) ? body.files : null;
-
-        /**
-         * 设置随发布一起交上来（studio 草稿值）。旧客户端没带时 `publishSite`
-         * 回退读旧的全局行（迁移种子）——过渡期不炸。
-         */
-        if (body.settings === undefined) {
-          return json(
-            {
-              error: "site_settings_required",
-              message: "发布必须带 settings（发布记录 = 模板 + 设置 + 输出）",
-            },
-            400,
-          );
-        }
-        const normalizedSettings = normalizeDraftSettings(body.settings);
-        if (!normalizedSettings.ok) {
-          return json({ error: normalizedSettings.code, message: normalizedSettings.message }, 400);
-        }
-        const settings = normalizedSettings.settings;
-
-        /**
-         * 两条路：
-         *  - 带了 `files` = studio 交模板文件（**唯一一次跨服务写**，先入库再发布）；
-         *  - 没带 = 只改数据后重发（用最近一次发布的那份模板，或默认模板）。
-         */
-        let templateSha = typeof body.template_sha === "string" ? body.template_sha : undefined;
-        if (files) {
-          const manifest = (body.manifest ?? {}) as Record<string, unknown>;
-          const ingested = await ingestTemplate(env, scoped.tenantId, {
-            uploadId: typeof body.upload === "string" ? body.upload : undefined,
-            manifest: {
-              ...manifest,
-              // 模板文件直接交上来时，manifest 只剩"引擎 / 契约 / 签收 / 预览指纹"四件事
-              package: 1,
-            } as TemplateInput["manifest"],
-            files: files as TemplateInput["files"],
-          }, settings);
-          if (!ingested.ok) {
-            return json(
-              { error: ingested.code, message: ingested.message, ...(ingested.issues ? { issues: ingested.issues } : {}) },
-              ingested.status,
-            );
-          }
-          templateSha = ingested.sha;
-        } else if (!templateSha) {
-          const latest = await latestRelease(env, scoped.tenantId);
-          templateSha = latest?.templateSha;
-        }
-
-        const published = await publishSite(env, scoped.tenantId, {
-          templateSha,
-          trigger,
-          actor: trigger === "crm" ? "crm" : "studio",
-          idemKey: typeof body.idem_key === "string" ? body.idem_key : undefined,
-          settings,
-          apiBase,
-        });
-        if (!published.ok) {
-          const status =
-            published.code === "version_conflict"
-              ? 409
-              : published.code === "template_missing"
-                ? 404
-                : 422;
-          return json(
-            { error: published.code, message: published.message, ...(published.issues ? { issues: published.issues } : {}) },
-            status,
-          );
-        }
-        // 暂存区用完就清：一批字节只服务一次发布，留着只是让桶变脏。
-        // 失败（比如发布被 422 拒）不清 —— 租户改完再发一次还能复用，生命周期规则兜底。
-        const upload = typeof body.upload === "string" ? body.upload : "";
-        if (upload && !checkUploadId(upload) && env.SITES) {
-          const prefix = stagingPrefix(scoped.tenantId, upload);
-          const staged = await env.SITES.list({ prefix, limit: 1000 });
-          await Promise.all(staged.objects.map((o) => env.SITES!.delete(o.key)));
-        }
-        return json({
-          seq: published.version,
-          /**
-           * **站点对外地址**（契约 §6.4）：studio 拿它给租户一个「点开看线上」的链接。
-           *
-           * 两级来源：
-           *   1. `SITE_URL`（自部署：给 site-serve 绑的那个域名）；
-           *   2. 多租户：`https://{slug}.<SITES_ROOT>`，slug 从**后台域**取
-           *      （`{slug}.<ADMIN_ZONE>`，与 site-serve / router 同一口径）。
-           * 都拿不到就回 `null` —— **绝不拿 CRM 自己的 origin 冒充**：那个地址打开的是
-           * 后台，不是租户的网站，做成链接就是把租户导到错的地方。
-           */
-          public_url: siteUrlOf(env, request),
-          template_sha: published.templateSha,
-          settings_sha: published.settingsSha,
-          output_sha: published.outputSha,
-          default_template_sha: published.defaultTemplateSha,
-          files: published.files,
-          bytes: published.bytes,
-          idempotent: published.idempotent,
-          // S2：设了值但模板没用到（studio 拿它进签收清单 / 设置面板提示）
-          unused_settings: published.unusedSettings,
-        });
+        const seq = Number(body.seq);
+        if (!Number.isInteger(seq) || seq <= 0) return json({ error: "invalid_seq" }, 400);
+        const released = await rollbackV2(env, scoped.tenantId, seq, (admin as { email?: string }).email ?? null);
+        if (!released) return json({ error: "release_not_found" }, 404);
+        return json({ ok: true, ...released });
       }
 
-      /**
-       * 发布暂存区：`PUT /api/site/staging?upload=<批次>&path=<路径>`，body 就是字节。
-       *
-       * 图片是**流**，不是 base64 字符串。逐张 PUT 上来，`POST /api/site/publish`
-       * 里只用 `{ path, staged: true }` 指一下 —— 一个 32 MB 的站点包不必整个塞进
-       * 一个 JSON 里，失败也只重传那一张。
-       *
-       * 2026-11-13 之前这里是一整套"素材实体"（`/api/site/assets`，带 id、软删除、
-       * 配额张数、指针存活校验）。那套东西带来的全是边角问题：悬空指针、在用不许删、
-       * 重置要还原。现在图片就是文件：路径 + 字节，跟 `site.css` 一样。
-       */
-      if (url.pathname === "/api/site/staging") {
+      if (url.pathname === "/api/site/v2/staging") {
         if (request.method !== "PUT" && request.method !== "DELETE") {
           return json({ error: "method_not_allowed" }, 405);
         }
         const access = await verifySiteAccess(request, env, scoped.tenantId);
         if (!access) return json({ error: "site_access_invalid" }, 401);
-
         const uploadId = url.searchParams.get("upload") ?? "";
         const badUpload = checkUploadId(uploadId);
         if (badUpload) return json({ error: "site_upload_invalid", message: badUpload }, 400);
-
         const path = url.searchParams.get("path") ?? "";
         const badPath = checkTemplatePath(path);
         if (badPath) return json({ error: "site_path_rejected", message: badPath }, 400);
-        const ext = path.slice(path.lastIndexOf(".") + 1).toLowerCase();
-        if (!ALLOWED_EXT.has(ext)) {
-          return json({ error: "site_path_rejected", message: `不允许的文件类型：${path}` }, 400);
-        }
-
         const key = stagingKey(scoped.tenantId, uploadId, path);
         if (request.method === "DELETE") {
           await env.SITES?.delete(key);
           return json({ ok: true });
-        }
-
-        const declared = Number(request.headers.get("content-length") ?? 0);
-        if (declared > SITE_LIMITS.fileBytes) {
-          return json(
-            { error: "site_bundle_too_large", message: `${path} 超过单文件上限 ${SITE_LIMITS.fileBytes} 字节` },
-            413,
-          );
         }
         if (!request.body) return json({ error: "site_staged_empty" }, 400);
         const obj = await env.SITES?.put(key, request.body, {
@@ -525,11 +297,48 @@ export default {
         return json({ ok: true, path, bytes: obj.size }, 201);
       }
 
+      if (url.pathname === "/api/site/v2/publish") {
+        if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405);
+        const access = await verifySiteAccess(request, env, scoped.tenantId);
+        if (!access) return json({ error: "site_access_invalid" }, 401);
+        let body: Record<string, unknown> = {};
+        try {
+          body = (await request.json()) as Record<string, unknown>;
+        } catch {
+          body = {};
+        }
+        const source = body.source as { manifest?: unknown; settings?: unknown } | undefined;
+        const manifest = body.manifest as { output_sha?: unknown } | undefined;
+        if (!source || typeof source !== "object" || !manifest || typeof manifest.output_sha !== "string") {
+          return json({ error: "invalid_publish" }, 400);
+        }
+        const result = await publishV2(env, scoped.tenantId, {
+          idemKey: String(body.idem_key ?? ""),
+          source: source as never,
+          sourceFiles: Array.isArray(body.sourceFiles) ? (body.sourceFiles as never) : [],
+          files: Array.isArray(body.files) ? (body.files as never) : [],
+          outputSha: manifest.output_sha,
+          upload: typeof body.upload === "string" ? body.upload : undefined,
+          sourceUpload: typeof body.sourceUpload === "string" ? body.sourceUpload : undefined,
+          actor: "studio",
+        });
+        if (!result.ok) {
+          return json(
+            { error: result.code, message: result.message },
+            result.code === "version_conflict" ? 409 : 400,
+          );
+        }
+        return json({ ...result, public_url: siteUrlOf(env, request) });
+      }
+
       if (url.pathname.startsWith("/api/admin")) {
         return handleAdminApi(request, env, scoped.tenantId);
       }
       if (url.pathname.startsWith("/api/app/v1")) {
         return handleAppApi(request, env);
+      }
+      if (url.pathname.startsWith("/api/site/")) {
+        return json({ error: "not_found", message: "站点 API v2 见 /api/site/v2/*" }, 404);
       }
       return json(
         {

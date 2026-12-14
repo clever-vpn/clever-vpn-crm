@@ -10,7 +10,8 @@
  *
  * **不在这里做的事**：自定义域名（见 `admin/domains.ts`）、站点编辑（site-studio）。
  */
-import { rollbackSite, siteState } from "../site/publish";
+import { readPointer } from "../site/publish";
+import { listReleases, rollbackV2 } from "../site/v2";
 
 import type { Env } from "../env";
 
@@ -46,7 +47,26 @@ export async function handleAdminSite(
   const method = request.method;
 
   if (method === "GET" && path === "/site") {
-    return json(await siteState(env, tenantId));
+    const pointer = await readPointer(env, tenantId);
+    const releases = await listReleases(env, tenantId);
+    return json({
+      active: pointer?.releaseSeq ?? null,
+      live: pointer ? { outputSha: pointer.outputSha, renderedAt: pointer.renderedAt } : null,
+      templateFrom: pointer ? `release:v${pointer.releaseSeq}` : "",
+      releases: releases.map((r) => ({
+        seq: r.seq,
+        source_sha: r.source_sha,
+        template_sha: r.source_sha,
+        settings_sha: r.settings_sha,
+        output_sha: r.output_sha,
+        template_standard: r.template_standard,
+        sdk_version: r.sdk_version,
+        crm_api_version: r.crm_api_version,
+        files: r.files,
+        bytes: r.bytes,
+        created_at: r.created_at,
+      })),
+    });
   }
 
   if (method === "POST" && path === "/site/rollback") {
@@ -59,20 +79,13 @@ export async function handleAdminSite(
      * 回滚 = 把指针切回某一版的输出。发布记录是不可变快照（模板 + 设置 + 输出），
      * 所以**不重渲染**：线上字节逐字节等于那一版。不产生新版本，只写指针审计。
      */
-    const result = await rollbackSite(env, tenantId, n, { actor });
-    if (!result.ok) {
-      const status =
-        result.code === "unknown_version" ? 404 : result.code === "output_missing" ? 410 : 422;
-      return json(
-        { error: result.code, message: result.message, ...(result.issues ? { issues: result.issues } : {}) },
-        status,
-      );
-    }
+    const result = await rollbackV2(env, tenantId, n, actor);
+    if (!result) return fail(404, "release_not_found", `没有第 ${n} 版`);
     return json({
       ok: true,
-      active: n,
-      live: result.outputSha,
-      renderedAt: result.renderedAt,
+      active: result.seq,
+      live: result.output_sha,
+      renderedAt: new Date().toISOString(),
     });
   }
 

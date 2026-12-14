@@ -236,39 +236,6 @@ export function artPrefix(sha: string): string {
   return `art/${sha.replace(/^sha256:/, "")}/`;
 }
 
-/** 平台文件：不落租户 R2，由这里直接送（发版后 purge 即可更新） */
-function platformFile(path: string, map: HostMap, env: SiteEnv): Response | null {
-  if (path === "/_crm/config.js") {
-    const base = map.admin_host ?? `${map.tenant_id}.${env.ADMIN_ZONE ?? "app.example.com"}`;
-    return new Response(`window.CRM_API_BASE = ${JSON.stringify("https://" + base)};\n`, {
-      headers: { "content-type": MIME.js!, "cache-control": "public, max-age=300" },
-    });
-  }
-  // `/_crm/sdk.js` 与 `/_crm/return.html` 不在这里：它们是**发布输出**的一部分
-  // （`src/site/publish.ts` 每次发布写进 R2）。站点出口有两份实现（自部署这份、
-  // 托管 `site-serve`），SDK 抄两遍必然漂移。
-  //
-  // 老页面还在引它：留一版空壳，避免 404（下一版删除）
-  if (path === "/_crm/api.js") {
-    return new Response(SHIM_JS, {
-      headers: { "content-type": MIME.js!, "cache-control": "public, max-age=300" },
-    });
-  }
-  return null;
-}
-
-/**
- * 兼容壳：`/_crm/api.js` 只保留"什么都没做"的空实现。
- *
- * 旧版本会 patch `window.fetch` 补 Authorization、并暴露 `window.CRM.token`——
- * 那等于把长期凭证交给页面脚本。现在凭证只存在 `/_crm/sdk.js` 的闭包里
- * （输出里那份，见 `src/site/sdk.ts`）。
- */
-const SHIM_JS = `(function () {
-  if (!window.CRM_API_BASE && window.console) { console.warn("[crm] CRM_API_BASE 未配置"); }
-  window.CRM = window.CRM || {};
-})();
-`;
 
 function notFound(why?: string): Response {
   return new Response(why ?? "not found", {
@@ -307,13 +274,6 @@ export default {
       });
     }
 
-    // `/_crm/config.js` 是**算出来的**（跟着域名走），由代码送；
-    // `/_crm/sdk.js` 与 `/_crm/return.html` 是**发布输出**，落到下面的 R2 读。
-    if (url.pathname.startsWith("/_crm/")) {
-      const res = platformFile(url.pathname, map, env);
-      if (res) return res;
-      // 其余 `/_crm/*` 当成普通输出继续往下走（不再 404）
-    }
 
     const active = await activePointer(env, map.tenant_id);
     if (!active) return notFound("站点尚未发布");

@@ -6,7 +6,7 @@
  * `d1_migrations` 台账里的文件名集合必须与 `files[].name` 集合相等 ——
  * 缺就 `batch` 补上，多就是"库比代码新"，拒绝服务。
  *
- * `schemaVersion`（sha256:d9bcb76ecb615f46）是全部 `(name, sql)` 的内容指纹，
+ * `schemaVersion`（sha256:c095c905e7fa778a）是全部 `(name, sql)` 的内容指纹，
  * 只用于日志与排障 —— **不参与门禁判断**（判据是文件名集合，理由见 ADR
  * `0007-tenant-migration-execution.md`）。
  */
@@ -23,7 +23,7 @@ export const MIGRATION_BUNDLE: {
   readonly schemaVersion: string;
   readonly files: readonly EmbeddedMigrationFile[];
 } = {
-  "schemaVersion": "sha256:d9bcb76ecb615f46",
+  "schemaVersion": "sha256:c095c905e7fa778a",
   "files": [
     {
       "name": "0000_baseline.sql",
@@ -210,6 +210,20 @@ export const MIGRATION_BUNDLE: {
       "sha256": "a0c1bae79fc2731e31d51fefecb4d83520cda0510c6cfd03249a10791f54d9d9",
       "statements": [
         "ALTER TABLE `cf_api` ADD `tenant_id` text DEFAULT '' NOT NULL;"
+      ]
+    },
+    {
+      "name": "0014_regular_mandrill.sql",
+      "sha256": "99b3e1abf36a6f80a1932cba68e997d04a4c83813818149dc6020158457c6e02",
+      "statements": [
+        "PRAGMA foreign_keys=OFF;",
+        "CREATE TABLE `__new_site_releases` (\n\t`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,\n\t`tenant_id` text DEFAULT '' NOT NULL,\n\t`seq` integer NOT NULL,\n\t`source_sha` text DEFAULT '' NOT NULL,\n\t`manifest` text DEFAULT '' NOT NULL,\n\t`template_sha` text DEFAULT '' NOT NULL,\n\t`settings_sha` text DEFAULT '' NOT NULL,\n\t`output_sha` text NOT NULL,\n\t`default_template_sha` text DEFAULT '' NOT NULL,\n\t`files` integer NOT NULL,\n\t`bytes` integer NOT NULL,\n\t`idem_key` text DEFAULT '' NOT NULL,\n\t`created_by` text,\n\t`created_at` text NOT NULL\n);",
+        "INSERT INTO `__new_site_releases`(\"id\", \"tenant_id\", \"seq\", \"source_sha\", \"manifest\", \"template_sha\", \"settings_sha\", \"output_sha\", \"default_template_sha\", \"files\", \"bytes\", \"idem_key\", \"created_by\", \"created_at\") SELECT \"id\", \"tenant_id\", \"seq\", \"source_sha\", \"manifest\", \"template_sha\", \"settings_sha\", \"output_sha\", \"default_template_sha\", \"files\", \"bytes\", \"idem_key\", \"created_by\", \"created_at\" FROM `site_releases`;",
+        "DROP TABLE `site_releases`;",
+        "ALTER TABLE `__new_site_releases` RENAME TO `site_releases`;",
+        "PRAGMA foreign_keys=ON;",
+        "CREATE UNIQUE INDEX `uq_site_releases_tenant_seq` ON `site_releases` (`tenant_id`,`seq`);",
+        "CREATE INDEX `idx_site_releases_tenant_template` ON `site_releases` (`tenant_id`,`template_sha`);"
       ]
     }
   ]
