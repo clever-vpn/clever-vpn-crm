@@ -337,7 +337,7 @@ function ResetForm({
         <Input prefix={<MailOutlined />} placeholder="管理员邮箱" autoComplete="username" />
       </Form.Item>
       <Form.Item style={{ marginBottom: 16 }}>
-        <Space.Compact style={{ width: "100%" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <Form.Item name="code" noStyle rules={[{ required: true, message: "请输入验证码" }]}>
             <Input
               prefix={<NumberOutlined />}
@@ -345,15 +345,17 @@ function ResetForm({
               inputMode="numeric"
               maxLength={6}
               autoComplete="one-time-code"
+              style={{ flex: 1, minWidth: 0, height: 40 }}
             />
           </Form.Item>
           <Button
             onClick={() => onSend(form.getFieldValue("email") ?? "")}
             disabled={busy || cooldown > 0}
+            style={{ flex: "0 0 auto", width: 112, height: 40, whiteSpace: "nowrap" }}
           >
             {cooldown > 0 ? `${cooldown}s` : "发送验证码"}
           </Button>
-        </Space.Compact>
+        </div>
       </Form.Item>
       <Form.Item
         name="next"
@@ -423,7 +425,7 @@ function EmailForm({
         <Input prefix={<MailOutlined />} placeholder="管理员邮箱" autoComplete="username" />
       </Form.Item>
       <Form.Item style={{ marginBottom: 16 }}>
-        <Space.Compact style={{ width: "100%" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <Form.Item name="code" noStyle rules={[{ required: true, message: "请输入验证码" }]}>
             <Input
               prefix={<NumberOutlined />}
@@ -431,15 +433,17 @@ function EmailForm({
               inputMode="numeric"
               maxLength={6}
               autoComplete="one-time-code"
+              style={{ flex: 1, minWidth: 0, height: 40 }}
             />
           </Form.Item>
           <Button
             onClick={() => onSend(form.getFieldValue("email") ?? "")}
             disabled={busy || cooldown > 0}
+            style={{ flex: "0 0 auto", width: 112, height: 40, whiteSpace: "nowrap" }}
           >
             {cooldown > 0 ? `${cooldown}s` : "发送验证码"}
           </Button>
-        </Space.Compact>
+        </div>
       </Form.Item>
 
       {devCode && (
@@ -498,10 +502,12 @@ function TotpForm({
 
 function BrandWall() {
   const feats = [
-    { title: "套餐与订阅", desc: "周期 / 流量 / 加量三种模型" },
-    { title: "残值换购", desc: "升级只补差价，规则可复核" },
-    { title: "自动结算", desc: "每小时按重置点扣减流量" },
-    { title: "客户镜像", desc: "与 cf-api 双向一致" },
+    { title: "套餐与订阅", desc: "支持周期、流量和加量三种套餐" },
+    { title: "多种支付网关", desc: "支付宝、微信、Stripe、PayPal 等，可同时接入" },
+    { title: "网站设计器", desc: "对话说需求，AI 改文案、配色和页面，预览后再发布" },
+    { title: "APP设计器", desc: "对话说需求，AI 改界面、图标和内容，预览后再发布" },
+    { title: "网关配置助手", desc: "粘贴支付商接口文档，AI 生成配置草稿，核对后再启用" },
+    { title: "域名绑定", desc: "品牌网站和 CRM 可用我们提供的二级域名，也可绑定自己的域名" },
   ];
   return (
     <div
