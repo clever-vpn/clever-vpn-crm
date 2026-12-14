@@ -338,7 +338,7 @@ async function loadGateway(env: Env, id: number): Promise<GatewayRow | null> {
 export async function insertSimpleGateway(
   env: Env,
   gw: NormalizedInput,
-  status: "draft" | "active",
+  status: "draft" | "live",
 ): Promise<number> {
   const now = new Date().toISOString();
   const res = await env.DB.prepare(
