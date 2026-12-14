@@ -47,7 +47,7 @@ jobs:
     env:
       CRM_CODE_VERSION: ${{ needs.resolve.outputs.release_tag }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.resolve.outputs.sha }}
 
