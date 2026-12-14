@@ -53,8 +53,8 @@ export async function needsOnboarding(env: Env): Promise<boolean> {
 }
 
 /**
- * 预置内容。故意做成**一眼就是示例**：名字带「示例」、价格 0、奖励值只是占位。
- * 租户要改的是价格、额度、折扣，不是从空白表单开始。
+ * 预置内容。故意做成**一眼就是示例**：名字带「示例」、奖励值只是占位。
+ * 默认套餐给出常见参数（30 元 / 30 天 / 100GB），租户可按需再改。
  */
 async function seedAll(env: Env, adminEmail: string): Promise<Record<string, unknown>> {
   const created: Record<string, unknown> = {};
@@ -62,9 +62,9 @@ async function seedAll(env: Env, adminEmail: string): Promise<Record<string, unk
   // ── 1. 示例套餐（草稿：不上架、不能买）──
   const planResult = validatePlan({
     id: "sample-monthly",
-    name: "示例套餐 · 请改价后发布",
+    name: "示例套餐 · 月付 30 天 100GB",
     kind: "period",
-    price_minor: 0,
+    price_minor: 3000,
     currency: "CNY",
     licence_limit: 3,
     term_days: 30,
@@ -83,6 +83,8 @@ async function seedAll(env: Env, adminEmail: string): Promise<Record<string, unk
   const coupon = validatePromotion({
     name: "示例 · 新客立减 10%（未启用）",
     kind: "coupon",
+    auto_apply: true,
+    badge_label: "新客立减 10%",
     benefit_type: "percent",
     benefit_value: 10,
     audience: "new",

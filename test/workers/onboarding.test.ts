@@ -66,19 +66,38 @@ describe("开通预置", () => {
     expect(res.seeded).toBe(true);
 
     const rows = await testEnv.DB.prepare(
-      "SELECT id, status, price_minor FROM plans",
-    ).all<{ id: string; status: string; price_minor: number }>();
+      "SELECT id, status, price_minor, term_days, monthly_quota_gb, licence_limit FROM plans",
+    ).all<{
+      id: string;
+      status: string;
+      price_minor: number;
+      term_days: number;
+      monthly_quota_gb: number;
+      licence_limit: number;
+    }>();
     expect(rows.results).toHaveLength(1);
     expect(rows.results?.[0]?.status).toBe("draft");
-    expect(rows.results?.[0]?.price_minor).toBe(0);
+    expect(rows.results?.[0]?.price_minor).toBe(3000);
+    expect(rows.results?.[0]?.term_days).toBe(30);
+    expect(rows.results?.[0]?.monthly_quota_gb).toBe(100);
+    expect(rows.results?.[0]?.licence_limit).toBe(3);
 
-    const promos = await testEnv.DB.prepare("SELECT kind, status FROM promotions").all<{
+    const promos = await testEnv.DB.prepare(
+      "SELECT kind, status, auto_apply, visible, badge_label FROM promotions",
+    ).all<{
       kind: string;
       status: string;
+      auto_apply: number;
+      visible: number;
+      badge_label: string | null;
     }>();
     expect(promos.results).toHaveLength(2);
     expect(promos.results?.every((p) => p.status === "draft")).toBe(true);
     expect(new Set(promos.results?.map((p) => p.kind))).toEqual(new Set(["coupon", "referral"]));
+    const coupon = promos.results?.find((p) => p.kind === "coupon");
+    expect(coupon?.auto_apply).toBe(1);
+    expect(coupon?.visible).toBe(1);
+    expect(coupon?.badge_label).toBe("新客立减 10%");
 
     const gw = await testEnv.DB.prepare(
       "SELECT driver, status, methods, allowed_emails FROM payment_gateways",

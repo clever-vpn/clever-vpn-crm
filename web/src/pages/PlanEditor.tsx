@@ -58,7 +58,7 @@ const FIELD_LABELS: Record<keyof PlanDraftErrors, string> = {
   id: "ID",
   name: "名称",
   price_minor: "价格",
-  term_days: "周期",
+  term_days: "有效期",
   monthly_quota_gb: "每月额度",
   traffic_gb: "流量",
   validity_days: "有效期",
@@ -561,7 +561,7 @@ export default function PlanEditor({ mode, id }: { mode: "new" | "edit"; id?: st
       <Section title="权益与有效期">
         {draft.kind === "period" && (
           <>
-            <Field label="周期（天）" tip="从购买当天起算" error={fieldErrors.term_days}>
+            <Field label="有效期（天）" tip="从购买时刻起算的总时长，到期即失效" error={fieldErrors.term_days}>
               <input
                 type="number"
                 min={1}

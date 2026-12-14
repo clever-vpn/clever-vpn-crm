@@ -148,19 +148,19 @@ export function validatePlan(input: Record<string, unknown>, opts?: { requireId?
   }
 
   if (kind === "period") {
-    if (term_days === null || term_days < 1 || term_days > 3650) errors.push("周期套餐必须填 1–3650 天");
+    if (term_days === null || term_days < 1 || term_days > 3650) errors.push("周期套餐的有效期必须填 1–3650 天");
     if (monthly_quota_gb !== null && monthly_quota_gb <= 0) errors.push("月度额度必须 > 0（不限量请留空）");
     if (traffic_gb !== null) errors.push("周期套餐不要填 traffic_gb");
   }
   if (kind === "traffic") {
     if (traffic_gb === null || traffic_gb <= 0) errors.push("流量套餐必须填流量（GB）");
     if (validity_days !== null && validity_days < 1) errors.push("有效期至少 1 天（永久请留空）");
-    if (term_days !== null || monthly_quota_gb !== null) errors.push("流量套餐不要填周期/月度额度");
+    if (term_days !== null || monthly_quota_gb !== null) errors.push("流量套餐不要填有效期/月度额度");
   }
   if (kind === "addon") {
     if (traffic_gb === null || traffic_gb <= 0) errors.push("加购包必须填流量（GB）");
     if (validity_days !== null) errors.push("加购包跟随主套餐到期，不能单独设有效期");
-    if (term_days !== null || monthly_quota_gb !== null) errors.push("加购包不要填周期/月度额度");
+    if (term_days !== null || monthly_quota_gb !== null) errors.push("加购包不要填有效期/月度额度");
   }
 
 
