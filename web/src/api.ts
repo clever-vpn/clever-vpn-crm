@@ -135,7 +135,7 @@ export interface AuditEntry {
 /**
  * 发布记录（`site_releases`，append-only）。
  *
- * 与 `src/site/publish.ts` 的 `SiteState.releases` 逐字段一致 —— 那边是唯一权威形状，
+ * 与 `src/site/v2.ts` 的 `ReleaseView` 字段对齐 —— 那边是唯一权威形状，
  * 这里只做类型镜像。**镜像不同步 `typecheck` 照样过**（它只检查我们这边自洽），
  * 所以界面对不对得上只有浏览器能抓：`clever-vpn-site-studio/e2e/panel.spec.ts`。
  */
@@ -171,8 +171,8 @@ export interface SiteStateView {
 /**
  * 站点设置 = **单行 JSON**，键就是模板里写的路径（`site.name`）。
  *
- * 形状**不在这里声明**：字段清单的唯一权威是 CRM 的 `/api/site/meta`
- * （`capabilities`，标准 `site-template.md` §3）。手写一份镜像就是第二份清单 ——
+ * 形状**不在这里声明**：字段清单的唯一权威是 studio 的本地 schema
+ * （`site-template.md` §3）。手写一份镜像就是第二份清单 ——
  * 它和真清单不同步时，`typecheck` 照样过。
  */
 export type DomainKind = "site" | "crm";

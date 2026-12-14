@@ -1079,9 +1079,13 @@ export const siteReleases = sqliteTable(
     tenant_id: text("tenant_id").notNull().default(""),
     /** 租户内自增，从 1 起；对外是 `v<seq>`。**唯一版本号来源** */
     seq: integer("seq").notNull(),
-    /** 模板（内容寻址）：`sha256:<hex>`，存 `tpl/<hex>/files/` */
-    template_sha: text("template_sha").notNull(),
-    /** 设置快照（内容寻址）：`sha256:<hex>`，存 `cfg/<tenant>/<hex>.json`；旧发布为空 */
+    /** 源包（内容寻址）：`src/<source_sha>/package.json`；新 v2 发布 */
+    source_sha: text("source_sha").notNull().default(""),
+    /** 源包 manifest（JSON：template_standard/sdk_version/crm_api_version/settings_sha/files） */
+    manifest: text("manifest").notNull().default(""),
+    /** 模板（旧字段；新 v2 发布置空） */
+    template_sha: text("template_sha").notNull().default(""),
+    /** 设置快照（内容寻址）：`sha256:<hex>`；新 v2 源包内已有 settings */
     settings_sha: text("settings_sha").notNull().default(""),
     /** 渲染后的输出指纹（契约 §5.1 的算法，两侧同一份） */
     output_sha: text("output_sha").notNull(),
