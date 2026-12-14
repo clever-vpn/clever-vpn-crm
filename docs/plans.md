@@ -2,7 +2,7 @@
 
 Last updated: 2026-10-24
 
-> 权威契约在 [`clever-vpn-docs` `clients.md` §2.4.7 / §2.4.8](https://github.com/clever-vpn/clever-vpn-docs/blob/main/docs/contracts/services/crm/clients.md)。
+> 权威契约在内部 `clients` 契约 §2.4.7 / §2.4.8（不随本仓发布）。
 > 本文只讲**本仓库怎么实现**，不复制契约正文。
 > 实体定义（客户 / 订单 / 订阅 / 退款）见 [`domain.md`](domain.md)。
 
@@ -88,7 +88,7 @@ $$\text{残值} = \text{实付价} \times \text{剩余比例}, \qquad \text{应�
 实现：`src/plans/quote.ts`（纯函数，单测在 `test/plans.test.ts`）。
 App 只读 `/plans[].action`（`buy` / `renewal` / `upgrade` / `blocked` / `login_required`）
 与 `payable_minor` 渲染按钮；升级的应付必须点开走 `POST /quote`（列表不带残值），
-**App 不做任何计算**。契约正文在 `clever-vpn-docs` `clients.md` §2.4.7 / §2.4.8。
+**App 不做任何计算**。契约正文在内部 `clients` 契约 §2.4.7 / §2.4.8。
 
 ## 4. 数据模型
 
@@ -111,7 +111,7 @@ plans (id, name, kind, price_minor, currency, licence_limit,
 - `retire` **只断绝「还能再卖」**，不会让老用户掉线，也不影响他们升级（升级报价读订阅快照）。
 - `line_ids`：空数组 = 不限线路（**动态包含以后新增的线路**）。它是**硬约束**，
   落账时作为控制参数投影到 cf-api `customers.line_ids`；cf-api 在 `key-lines` 与
-  `app-licences` 两处按它判定（越权线路回 `NoLine`）。详见 `clever-vpn-docs` `crm-api.md` §5.2.1。
+  `app-licences` 两处按它判定（越权线路回 `NoLine`）。详见内部 `crm-api` 契约 §5.2.1。
 - **单客户覆盖**：后台客户列表的「线路」操作可以直接改某个人的可用线路（写进订阅快照，不重开订阅）；
   下次续费/换套餐会被新套餐的 `line_ids` 覆盖。
 

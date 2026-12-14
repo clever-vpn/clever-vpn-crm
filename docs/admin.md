@@ -14,7 +14,7 @@
 | `/admin`, `/admin/*` | 302 到上面的规范路径（`/admin/plans` → `/plans`）。**真文件**（`/admin/assets/*`）不受影响 | 公开 |
 | `/plans`, `/settings`, `/settings/security`, `/settings/audit` … | SPA 深链接，回落 `admin/index.html`，前端按 pathname 选页 | Cookie 会话 |
 | `/api/admin/*` | 管理后台 API | Cookie 会话（`/bootstrap`、`/setup`、`/login*` 公开） |
-| `/api/app/v1/*` | App 与静态站共用的接口（契约在 `clever-vpn-docs`） | Bearer 或 Cookie |
+| `/api/app/v1/*` | App 与静态站共用的接口（契约由内部维护） | Bearer 或 Cookie |
 
 **官网不在这个 Worker 里。** 静态站（首页 / 定价 / 登录 / 我的 / 条款）独立部署，
 可以是完全不同的域名，通过 `Authorization: Bearer <session_token>` 调 `/api/app/v1/*`。

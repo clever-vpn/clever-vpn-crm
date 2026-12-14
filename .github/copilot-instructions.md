@@ -74,10 +74,10 @@ When the user asks for implementation work, default to this order:
 This repository is an **open-source, self-hostable tenant CRM** on Cloudflare Workers.
 
 - **Independence is a hard requirement**: this repo must never depend on cf-api internals or on
-  `clever-vpn-crm-saas`. The only coupling to the platform is `docs/contract.md`
+  the hosted multi-tenant dispatch layer. The only coupling to the platform is `docs/contract.md`
   (tenant API token + documented HTTP endpoints). cf-api must not know CRM exists.
 - **One storage model**: one Worker + one D1 (`env.DB`). Do not add per-tenant routing here —
-  multi-tenancy lives in `clever-vpn-crm-saas` (dispatch), never in this repo.
+  multi-tenancy lives in the hosted dispatch layer, never in this repo.
 - **Migrations ship with the code** (`src/migrations.ts`, self-applied via schema fingerprint in
   `src/db.ts`). Rules: statements must be idempotent (`IF NOT EXISTS`), only backward-compatible
   changes (add table/column), never edit a published migration — add a new one.

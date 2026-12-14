@@ -242,8 +242,7 @@ URL 抓取响应：
 
 ### 8.1 花钱前先读账户状态
 
-两个端点调模型之前都会读 cf-api 的**租户状态**（契约
-`clever-vpn-docs/docs/contracts/services/cf-api/tenant-status.md`，租户面
+两个端点调模型之前都会读 cf-api 的**租户状态**（内部 `tenant-status` 契约，租户面
 `GET /api/v1/account/status`，用本租户 D1 里那把 `cv_api_…`）：
 
 | 端点 | 被挡时的行为 |

@@ -4,11 +4,9 @@ Last updated: 2026-12-12
 Status: `as-built`（本仓内部实现说明，**不是跨仓契约**）
 
 > 写这份东西的是 `src/site/publish.ts`，读它的是 `workers/site/src/index.ts`
-> （`site-serve`）—— **两个都在本仓**，所以按
-> [`clever-vpn-docs/docs/contracts/README.md`](https://github.com/clever-vpn/clever-vpn-docs/blob/main/docs/contracts/README.md) §2 的规则，它不进契约目录。
+> （`site-serve`）—— **两个都在本仓**，所以这是本仓内部实现说明，不属于跨仓契约。
 >
-> **若 `site-serve` 将来独立成仓，本页升格为契约**，届时迁到
-> `clever-vpn-docs/docs/contracts/`。
+> **若 `site-serve` 将来独立成仓，本页升格为契约**，届时再写进内部契约。
 
 ## 1. R2：两个前缀，一个桶
 

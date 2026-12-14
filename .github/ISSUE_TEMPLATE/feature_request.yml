@@ -1,0 +1,33 @@
+name: 功能建议
+description: CRM 能力、后台界面或部署方式的新需求
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 想解决什么问题
+      description: 先描述场景，再说方案
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 你的建议
+      description: 改哪里、怎么改；涉及终端接口 /api/app/v1 请说明兼容性
+  - type: dropdown
+    id: scope
+    attributes:
+      label: 影响范围
+      options:
+        - 终端接口 /api/app/v1
+        - 管理后台与后台 API
+        - 支付
+        - 站点模板 / 发布
+        - 部署与自托管
+        - 文档
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: 其他
