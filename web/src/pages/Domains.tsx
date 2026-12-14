@@ -65,15 +65,16 @@ const STEP_TITLE: Record<DomainCheckStep["id"], string> = {
 const whereLine = (provider: DnsProvider): string =>
   provider === "cloudflare"
     ? "在 Cloudflare → DNS → Records 添加，然后点「重新检查」。"
-    : provider === "other"
-      ? "在你的 DNS 服务商 → 解析设置 添加，然后点「重新检查」。"
-      : "添加后点「重新检查」。";
+    : "在你的域名注册商 / DNS 服务商后台 → 解析设置 添加，然后点「重新检查」。";
 
-/** 代理要求只跟「哪一步 + 谁的 DNS」有关 */
-function proxyOf(id: DomainCheckStep["id"], provider: DnsProvider): string | null {
+/** 代理要求只跟「哪一步 + 谁的 DNS」有关；颜色跟着词走 —— 橙云橙、灰云灰 */
+function proxyOf(
+  id: DomainCheckStep["id"],
+  provider: DnsProvider,
+): { text: string; color: string } | null {
   if (provider !== "cloudflare") return null;
-  if (id === "traffic") return "橙云";
-  if (id === "dcv") return "灰云";
+  if (id === "traffic") return { text: "橙云", color: "orange" };
+  if (id === "dcv") return { text: "灰云", color: "default" };
   return null;
 }
 
@@ -98,7 +99,13 @@ const fmtDate = (iso: string | null): string => {
 const HOST_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/;
 
 /** 一条记录 = 一行：类型 主机 → 值，**主机与记录值各自可复制** */
-function RecordRow({ record, proxy }: { record: DomainDnsRecord; proxy: string | null }) {
+function RecordRow({
+  record,
+  proxy,
+}: {
+  record: DomainDnsRecord;
+  proxy: { text: string; color: string } | null;
+}) {
   return (
     <Space size={6} wrap align="center">
       <Tag style={{ marginInlineEnd: 0 }}>{record.type}</Tag>
@@ -117,7 +124,11 @@ function RecordRow({ record, proxy }: { record: DomainDnsRecord; proxy: string |
       >
         {record.value}
       </Typography.Text>
-      {proxy && <Tag style={{ marginInlineEnd: 0 }}>{proxy}</Tag>}
+      {proxy && (
+        <Tag color={proxy.color} style={{ marginInlineEnd: 0 }}>
+          {proxy.text}
+        </Tag>
+      )}
     </Space>
   );
 }
