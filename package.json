@@ -52,7 +52,7 @@
     "@ant-design/v5-patch-for-react-19": "^1.0.3",
     "@noble/hashes": "^2.4.0",
     "acorn": "^8.19.0",
-    "antd": "^5.29.3",
+    "antd": "^6.7.3",
     "drizzle-orm": "^0.45.4",
     "qrcode.react": "^4.2.0",
     "react": "^19.3.1",
