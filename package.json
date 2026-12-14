@@ -42,7 +42,7 @@
     "@vitejs/plugin-react": "^4.7.0",
     "ajv": "^8.20.0",
     "drizzle-kit": "^0.31.11",
-    "typescript": "^5",
+    "typescript": "^7",
     "vite": "^6.4.5",
     "vitest": "^4.1.12",
     "wrangler": "^4"
