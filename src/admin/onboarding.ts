@@ -5,8 +5,8 @@
  *
  * 三条纪律（评审时别改回去）：
  *
- *  1. **只写 draft**：套餐 / 新客券 / 邀请奖励全是草稿 —— `draft` 不参与定价、不能下单、
- *     不触发任何营销计算。唯一 `active` 的是 mock 网关，它不产生真实扣款，而且
+ *  1. **示例数据只写 draft**：套餐 / 新客券 / 邀请奖励全是草稿 —— `draft` 不参与定价、不能下单、
+ *     不触发任何营销计算。唯一直接启用（`live`）的是 mock 网关，它不产生真实扣款，而且
  *     `visibleGateways()` 强制要求白名单非空，白名单只有管理员自己。
  *  2. **只在全新租户上跑一次**：三张表全空 + 恰好一个管理员 + 没有 marker。跑完写
  *     `settings.onboarding_seeded`，所以租户把示例删掉后不会再被复活。
@@ -106,7 +106,7 @@ async function seedAll(env: Env, adminEmail: string): Promise<Record<string, unk
   if (!referral.ok) return { error: "seed_referral_invalid", detail: referral.errors };
   created.referral = await insertPromotion(env, referral.value, "draft");
 
-  // ── 4. 自测网关（唯一 active；白名单只有管理员，且 mock 不产生真实扣款）──
+  // ── 4. 自测网关（直接 live；白名单只有管理员，且 mock 不产生真实扣款）──
   if (adminEmail) {
     const gw = normalizeGateway({
       driver: "mock",
@@ -117,7 +117,7 @@ async function seedAll(env: Env, adminEmail: string): Promise<Record<string, unk
       fx_rate: 1,
     });
     if (typeof gw === "string") return { error: "seed_gateway_invalid", detail: gw };
-    created.gateway = await insertSimpleGateway(env, gw, "active");
+    created.gateway = await insertSimpleGateway(env, gw, "live");
   }
 
   return { created };

@@ -7,6 +7,8 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import { env as testEnv } from "./apply-migrations";
 import { handleAdminOnboarding, needsOnboarding } from "../../src/admin/onboarding";
+import { MIGRATION_BUNDLE } from "../../src/db/migrations.generated";
+import { listLiveGateways, visibleMethods } from "../../src/payments/gateways";
 
 const ADMIN = "https://crm.test/api/admin/onboarding/seed";
 
@@ -58,7 +60,7 @@ beforeEach(async () => {
 });
 
 describe("开通预置", () => {
-  it("全新租户 ⇒ 铺示例草稿 + 自测网关，且只有网关是 active", async () => {
+  it("全新租户 ⇒ 铺示例草稿 + 自测网关已启用", async () => {
     await addAdmin("owner@example.com");
     expect(await needsOnboarding(testEnv)).toBe(true);
 
@@ -103,10 +105,15 @@ describe("开通预置", () => {
       "SELECT driver, status, methods, allowed_emails FROM payment_gateways",
     ).first<{ driver: string; status: string; methods: string; allowed_emails: string }>();
     expect(gw?.driver).toBe("mock");
-    expect(gw?.status).toBe("active");
+    expect(gw?.status).toBe("live");
     // 缺省同时支持支付宝与微信（与网关表单的默认一致）
     expect(JSON.parse(gw?.methods ?? "[]")).toEqual(["alipay", "wechat"]);
     expect(JSON.parse(gw?.allowed_emails ?? "[]")).toEqual(["owner@example.com"]);
+
+    const live = await listLiveGateways(testEnv);
+    expect(live).toHaveLength(1);
+    expect(visibleMethods(live[0]!, "owner@example.com", testEnv)).toEqual(["alipay", "wechat"]);
+    expect(visibleMethods(live[0]!, "other@example.com", testEnv)).toEqual([]);
 
     expect(await needsOnboarding(testEnv)).toBe(false);
   });
@@ -152,5 +159,31 @@ describe("开通预置", () => {
     const again = await seed();
     expect(again.seeded).toBe(false);
     expect(await counts()).toEqual({ plans: 0, promotions: 0, gateways: 0 });
+  });
+
+  it("历史 active 测试网关只在白名单非空时补成 live", async () => {
+    await addAdmin("owner@example.com");
+    await seed();
+
+    const migration = MIGRATION_BUNDLE.files.find((f) => f.name === "0015_seed_mock_gateway.sql");
+    expect(migration).toBeTruthy();
+
+    async function repairWithWhitelist(emails: string | null): Promise<string | undefined> {
+      await testEnv.DB.prepare(
+        "UPDATE payment_gateways SET status = 'active', allowed_emails = ? WHERE driver = 'mock'",
+      )
+        .bind(emails)
+        .run();
+      for (const statement of migration?.statements ?? []) {
+        await testEnv.DB.prepare(statement).run();
+      }
+      const row = await testEnv.DB.prepare(
+        "SELECT status FROM payment_gateways WHERE driver = 'mock'",
+      ).first<{ status: string }>();
+      return row?.status;
+    }
+
+    expect(await repairWithWhitelist('["owner@example.com"]')).toBe("live");
+    expect(await repairWithWhitelist(null)).toBe("active");
   });
 });
