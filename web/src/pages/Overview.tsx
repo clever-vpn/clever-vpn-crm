@@ -63,6 +63,26 @@ export default function Overview() {
     void load();
   }, [load]);
 
+  /**
+   * 全新租户第一次进后台：自动铺一次示例（草稿套餐 / 新客券 / 邀请奖励 / 自测网关）。
+   * 零点击、失败静默 —— 示例没铺上是小事，绝不能挡住概览。
+   */
+  useEffect(() => {
+    if (!data?.onboarding?.needed) return;
+    let alive = true;
+    void (async () => {
+      try {
+        const res = await api.seedOnboarding();
+        if (alive && res.seeded) await load();
+      } catch {
+        /* 静默：下次进后台会再试 */
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [data?.onboarding?.needed, load]);
+
   const netIncome = data
     ? data.orders.revenue_minor - data.orders.refunds_minor
     : 0;

@@ -46,9 +46,15 @@ export function showMethodPicker(driver: string): boolean {
   return !FIXED_DRIVER_METHODS[driver];
 }
 
+/**
+ * 新建表单的默认支付方式：固定 driver 用它的品牌方式，其余**全部勾上**。
+ *
+ * 聚合类（易支付 / 测试网关）默认同时支持支付宝与微信 —— 只勾第一个会让
+ * 零技术租户以为"这个网关不支持微信"，而少勾的那半其实不用改任何配置。
+ */
 export function defaultMethods(driver: string, allowed: readonly string[]): string[] {
   const fixed = FIXED_DRIVER_METHODS[driver];
-  return fixed ? [...fixed] : allowed.slice(0, 1);
+  return fixed ? [...fixed] : [...allowed];
 }
 
 export interface DriverFields {

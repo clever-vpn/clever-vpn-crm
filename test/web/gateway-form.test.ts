@@ -59,11 +59,13 @@ describe("固定支付方式", () => {
     expect(showMethodPicker("mock")).toBe(true);
   });
 
-  it("固定 driver 用固定方式；聚合 driver 取第一个允许项", () => {
+  it("固定 driver 用固定方式；聚合 driver 默认全部勾上", () => {
     expect(defaultMethods("stripe", ["stripe"])).toEqual(["stripe"]);
     expect(defaultMethods("paypal", ["paypal"])).toEqual(["paypal"]);
     expect(defaultMethods("manual", ["transfer"])).toEqual(["transfer"]);
-    expect(defaultMethods("epay_v1", ["alipay", "wechat"])).toEqual(["alipay"]);
+    expect(defaultMethods("epay_v1", ["alipay", "wechat"])).toEqual(["alipay", "wechat"]);
+    expect(defaultMethods("epay_v2", ["alipay", "wechat"])).toEqual(["alipay", "wechat"]);
+    expect(defaultMethods("mock", ["alipay", "wechat"])).toEqual(["alipay", "wechat"]);
   });
 });
 

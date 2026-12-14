@@ -153,7 +153,7 @@ function resolveMapping(
   return { ok: true, value: null };
 }
 
-interface NormalizedInput {
+export interface NormalizedInput {
   driver: string;
   name: string;
   endpoint: string | null;
@@ -170,7 +170,7 @@ interface NormalizedInput {
   allowed_emails: string[];
 }
 
-function normalize(body: Record<string, unknown>, current?: GatewayRow): NormalizedInput | string {
+export function normalize(body: Record<string, unknown>, current?: GatewayRow): NormalizedInput | string {
   const driver = String(body.driver ?? current?.driver ?? "").trim();
   if (!ADMIN_DRIVERS.includes(driver as (typeof ADMIN_DRIVERS)[number])) {
     return `driver 必须是 ${ADMIN_DRIVERS.join(" / ")}`;
@@ -331,6 +331,43 @@ async function loadGateway(env: Env, id: number): Promise<GatewayRow | null> {
 /**
  * @returns 命中时返回 Response；未命中返回 `null`（交给 router 继续匹配）
  */
+/**
+ * 无凭据插入（开通预置用）：`mock` 网关不需要 secret / webhook / mapping，
+ * 所以不必走 POST 里那段加密与映射解析。
+ */
+export async function insertSimpleGateway(
+  env: Env,
+  gw: NormalizedInput,
+  status: "draft" | "active",
+): Promise<number> {
+  const now = new Date().toISOString();
+  const res = await env.DB.prepare(
+    `INSERT INTO payment_gateways (driver, name, endpoint, paypal_env, merchant_id, secret_enc, webhook_enc,
+       methods, channel_codes, mapping, priority, status, currency, fx_rate, test_amount_minor, test_require_callback, allowed_emails, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  )
+    .bind(
+      gw.driver,
+      gw.name,
+      gw.endpoint,
+      gw.paypal_env,
+      gw.merchant_id,
+      JSON.stringify(gw.methods),
+      Object.keys(gw.channel_codes).length ? JSON.stringify(gw.channel_codes) : null,
+      gw.priority,
+      status,
+      gw.currency,
+      gw.fx_rate,
+      gw.test_amount_minor,
+      gw.test_require_callback ? 1 : 0,
+      gw.allowed_emails.length ? JSON.stringify(gw.allowed_emails) : null,
+      now,
+      now,
+    )
+    .run();
+  return Number(res.meta.last_row_id ?? 0);
+}
+
 export async function handleAdminGateways(
   request: Request,
   env: Env,

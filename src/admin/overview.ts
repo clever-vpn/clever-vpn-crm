@@ -14,6 +14,7 @@
 import { statusOf } from "../plans/subscription";
 import { NON_REVENUE_SOURCES } from "./revenue";
 import { parseWindow } from "./window";
+import { needsOnboarding } from "./onboarding";
 
 import type { Env } from "../env";
 
@@ -167,6 +168,8 @@ export async function handleAdminOverview(
 
   return json({
     window,
+    // 前端据此决定要不要自动铺一次示例（零点击；失败不影响概览渲染）
+    onboarding: { needed: await needsOnboarding(env) },
     customers: {
       total: Number(customerRow?.total ?? 0),
       created_in_window: Number(customerRow?.created ?? 0),
