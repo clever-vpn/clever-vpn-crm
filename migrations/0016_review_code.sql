@@ -1,0 +1,1 @@
+ALTER TABLE `customers` ADD `review_code` text;

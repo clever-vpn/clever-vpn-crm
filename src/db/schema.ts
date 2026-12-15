@@ -83,6 +83,13 @@ export const customers = sqliteTable(
     uuid: text("uuid").notNull(),
     email: text("email").notNull().unique(),
     password_hash: text("password_hash"),
+    /**
+     * App 审核专用登录码（6 位数字；NULL = 只用邮箱验证码）。
+     *
+     * 只给审核员一个不依赖其邮箱的入口，管理员可随时清空；明文存是为了后台能直接
+     * 查看并填进审核备注。启用期间 `/auth/verify` 接受邮箱验证码或这个码。
+     */
+    review_code: text("review_code"),
     display_name: text("display_name"),
     status: text("status").notNull().default("active"),
     /**

@@ -412,6 +412,13 @@ export const api = {
   customers: () => call<{ customers: AdminCustomer[] }>("GET", "/customers"),
   createCustomer: (email: string) =>
     call<{ customer: { id: number; email: string } }>("POST", "/customers", { email }),
+  /** 审核登录码：6 位码启用/替换，空值停止 */
+  setReviewCode: (customerId: number, review_code: string | null) =>
+    call<{ ok: true; review_code: string | null }>(
+      "POST",
+      `/customers/${customerId}/review-code`,
+      { review_code },
+    ),
   /** 人工退款：钱在网关侧退，这里只记账 + 按残值调权益 */
   refundOrder: (
     code: string,
@@ -621,6 +628,7 @@ export interface AdminCustomer {
   email: string;
   display_name: string | null;
   created_at: string;
+  review_code: string | null;
   subscription: AdminSubscriptionSummary | null;
 }
 

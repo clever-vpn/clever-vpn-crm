@@ -82,7 +82,7 @@ CRM 尚未正式发布，历史上有 19 个递增迁移（`0000_baseline` + 18 
 | `admin_users` | 管理员（单账号） | `email` unique、`password_hash`、`totp_*`、`failed_attempts`/`locked_until` |
 | `admin_sessions` | 后台会话（cookie） | `id` = sha256(token)、`pending`（2FA 挑战票） |
 | `audit_log` | 审计 | `at`、`actor`、`action`、`target`、`detail` |
-| `customers` | **客户身份**（不含权益） | `email` unique、`referral_code`、`marketing_opt_out`（退订营销通知；验证码不受影响）；与 cf-api 的关联在 `platform_subscriptions.platform_customer_id` |
+| `customers` | **客户身份**（不含权益） | `email` unique、`review_code`（审核登录码，明文；NULL = 未启用）、`referral_code`、`marketing_opt_out`（退订营销通知；验证码不受影响）；与 cf-api 的关联在 `platform_subscriptions.platform_customer_id` |
 | `email_codes` | 邮箱验证码（只存哈希） | `email` PK、`purpose`、`expires_at`、`attempts` |
 | `app_sessions` | App 会话（Bearer） | `id` = sha256(token)、`revoked_at` |
 
