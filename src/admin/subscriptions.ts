@@ -78,7 +78,7 @@ export async function handleAdminSubscriptions(
   //    单行模型下这就是全部真相：一个客户一行订阅（domain.md §1.2）
   if (method === "GET" && path === "/customers") {
     const rows = await env.DB.prepare(
-      `SELECT c.id, c.email, c.display_name, c.status, c.created_at,
+      `SELECT c.id, c.email, c.display_name, c.status, c.created_at, c.review_code,
               s.plan_id, s.kind AS sub_kind, s.expires_at, s.hold, s.hold_reason,
               s.period_anchor_day, s.traffic_remaining_gb, s.period_quota_gb,
               s.traffic_total_gb, s.period_extra_gb, s.licence_limit, s.paid_minor, s.trial,
@@ -92,6 +92,7 @@ export async function handleAdminSubscriptions(
       display_name: string | null;
       status: string;
       created_at: string;
+      review_code: string | null;
       plan_id: string | null;
       sub_kind: string | null;
       expires_at: string | null;
@@ -110,7 +111,14 @@ export async function handleAdminSubscriptions(
 
     const customers = (rows.results ?? []).map((r) => {
       if (r.plan_id === null) {
-        return { id: r.id, email: r.email, display_name: r.display_name, created_at: r.created_at, subscription: null };
+        return {
+          id: r.id,
+          email: r.email,
+          display_name: r.display_name,
+          created_at: r.created_at,
+          review_code: r.review_code,
+          subscription: null,
+        };
       }
       const state = statusOf(
         {
@@ -129,6 +137,7 @@ export async function handleAdminSubscriptions(
         email: r.email,
         display_name: r.display_name,
         created_at: r.created_at,
+        review_code: r.review_code,
         subscription: {
           plan_id: r.plan_id,
           kind: r.sub_kind,
@@ -234,6 +243,32 @@ export async function handleAdminSubscriptions(
     const id = Number(res.meta.last_row_id ?? 0);
     await audit(env, actor, "customer_created", String(id), { email });
     return json({ customer: { id, email } }, 201);
+  }
+
+  // ── 审核登录码：给 App Store 审核员一个不依赖邮箱的入口 ──
+  //    管理员填 6 位数字即启用，传空即停止；明文存是为了后台能随时复制进审核备注。
+  const reviewCodeOne = /^\/customers\/(\d+)\/review-code$/.exec(path);
+  if (method === "POST" && reviewCodeOne) {
+    const customerId = Number(reviewCodeOne[1]);
+    const customer = await env.DB.prepare(`SELECT id, email FROM customers WHERE id = ?`)
+      .bind(customerId)
+      .first<{ id: number; email: string }>();
+    if (!customer) return fail(404, "customer_not_found");
+
+    const body = await readBody(request);
+    const raw = body.review_code;
+    const code = raw === null || raw === undefined ? "" : String(raw).trim();
+    if (code !== "" && !/^\d{6}$/.test(code)) {
+      return fail(400, "invalid_review_code", "审核码必须是 6 位数字；留空表示停止");
+    }
+
+    await env.DB.prepare(`UPDATE customers SET review_code = ? WHERE id = ?`)
+      .bind(code === "" ? null : code, customerId)
+      .run();
+    await audit(env, actor, code === "" ? "review_code_cleared" : "review_code_set", String(customerId), {
+      email: customer.email,
+    });
+    return json({ ok: true, review_code: code === "" ? null : code });
   }
 
   // ── 当前订阅 + 变更流水（单行模型：一个客户一条） ──

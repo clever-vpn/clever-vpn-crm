@@ -217,6 +217,20 @@ console.log(`pbkdf2$sha256$50000$${b64(salt)}$${b64(bits)}`);' '新密码'
 > 备份文件（`wrangler d1 export`）里的 `password_hash` 属于敏感数据：
 > 按密码对待——不要进 git、不要发聊天工具、不要丢在公共网盘。
 
+### 4.4 给 App Store 审核账号的登录码
+
+只用于 App Store 审核：审核员拿不到账号邮箱，需要一个能登录的备用入口。
+
+客户页点「审核码」，填 6 位数字即启用（可重复使用），清空即停止。启用期间
+`/auth/verify` 同时接受邮箱验证码和这个码；清空后只剩邮箱验证码。审核码只对已存在的
+客户生效，不会用它建新客户；`POST /auth/send-code` 不变，审核员仍要点「发送验证码」
+进入输码步骤，只是不需要收到那封邮件。
+
+- 审核账号的订阅照常用客户页的「开通」按正常流程开好。
+- 审核码明文存在 `customers.review_code`，后台能直接查看，方便复制进 App Store 审核备注。
+- **审核结束后在客户页清空审核码**；清空只阻止之后的新登录，已经登录的会话不会退出。
+- 这是审核专用例外，不给普通用户当找回方式；账号价值低，不做防暴力尝试和过期。
+
 ## 5. API 一览
 
 | 方法 | 路径 | 说明 |
@@ -243,6 +257,7 @@ console.log(`pbkdf2$sha256$50000$${b64(salt)}$${b64(bits)}`);' '新密码'
 | POST | `/api/admin/subscriptions/settle` | 跑一轮额度结算（**默认 dry-run**；线上由 cron 每小时跑） |
 | GET | `/api/admin/platform/lines` | 线路目录（只读直通 cf-api，不落库）；读不到时 502/400 + 可操作说明 |
 | POST | `/api/admin/customers/:id/lines` | 改这个客户的可用线路 `{line_ids, reason}`（`[]` = 全部），写订阅快照并投影到 cf-api |
+| POST | `/api/admin/customers/:id/review-code` | 设置/清空审核登录码 `{review_code}`（6 位数字；空 = 停止），见 §4.4 |
 
 ### 5.1 概览口径（`GET /api/admin/overview`）
 
@@ -271,6 +286,7 @@ console.log(`pbkdf2$sha256$50000$${b64(salt)}$${b64(bits)}`);' '新密码'
 `audit_log` 记录：`setup` / `login` / `login_failed` / `login_totp_failed` /
 `logout` / `password_changed` / `session_revoked` / `totp_enabled` / `totp_disabled`。
 业务写操作（改客户、退款）落地时同样必须写一条，带 `target` 与变更前后值。
+审核码的设置/清空记为 `review_code_set` / `review_code_cleared`（不记码本身）。
 
 ## 7. 开发
 

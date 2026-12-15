@@ -26,7 +26,7 @@
  * 促销折扣来自 `src/promotions/*`，同一个函数给后台预览用，保证"后台预览 == App 看到"。
  */
 
-import { randomToken, sha256Hex } from "../admin/crypto";
+import { randomToken, sha256Hex, timingSafeEqual } from "../admin/crypto";
 import { consumeCode, issueCode } from "../admin/email-code";
 import { emailCodeAvailable } from "../mail";
 import { listLiveGateways, visibleMethods } from "../payments/gateways";
@@ -142,11 +142,12 @@ interface CustomerRow {
   email: string;
   display_name: string | null;
   status: string;
+  review_code: string | null;
 }
 
 async function findCustomer(env: Env, email: string): Promise<CustomerRow | null> {
   return env.DB.prepare(
-    `SELECT id, uuid, email, display_name, status FROM customers WHERE email = ?`,
+    `SELECT id, uuid, email, display_name, status, review_code FROM customers WHERE email = ?`,
   )
     .bind(email)
     .first<CustomerRow>();
@@ -480,11 +481,17 @@ async function route(request: Request, env: Env, path: string, method: string): 
     const code = typeof body.code === "string" ? body.code.trim() : "";
     if (!EMAIL_RE.test(email) || !/^\d{6}$/.test(code)) return err(400, "invalid_request");
 
-    if (!(await consumeCode(env, email, "login", code))) {
+    const emailCodeOk = await consumeCode(env, email, "login", code);
+    const existing = await findCustomer(env, email);
+
+    // 管理员给单个账号开的审核码（customers.review_code）：审核员拿不到邮箱时的备用入口。
+    // 只在邮箱码没通过时比对；仍要求客户已存在，不通过它建号。
+    const reviewCode = existing?.review_code ?? "";
+    const reviewCodeOk = !emailCodeOk && reviewCode !== "" && timingSafeEqual(reviewCode, code);
+    if (!emailCodeOk && !reviewCodeOk) {
       return err(400, "invalid_code", "验证码不对或已过期");
     }
 
-    const existing = await findCustomer(env, email);
     const customerId = existing?.id ?? (await createCustomer(env, email));
 
     // 邀请码：**选填、只在建号那一刻生效、永不报错**（clients.md §4.5）。

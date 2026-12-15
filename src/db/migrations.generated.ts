@@ -6,7 +6,7 @@
  * `d1_migrations` 台账里的文件名集合必须与 `files[].name` 集合相等 ——
  * 缺就 `batch` 补上，多就是"库比代码新"，拒绝服务。
  *
- * `schemaVersion`（sha256:b191ba49d03a5957）是全部 `(name, sql)` 的内容指纹，
+ * `schemaVersion`（sha256:f458b10a2141b0b4）是全部 `(name, sql)` 的内容指纹，
  * 只用于日志与排障 —— **不参与门禁判断**（判据是文件名集合，理由见 ADR
  * `0007-tenant-migration-execution.md`）。
  */
@@ -23,7 +23,7 @@ export const MIGRATION_BUNDLE: {
   readonly schemaVersion: string;
   readonly files: readonly EmbeddedMigrationFile[];
 } = {
-  "schemaVersion": "sha256:b191ba49d03a5957",
+  "schemaVersion": "sha256:f458b10a2141b0b4",
   "files": [
     {
       "name": "0000_baseline.sql",
@@ -231,6 +231,13 @@ export const MIGRATION_BUNDLE: {
       "sha256": "d3b3a059882973548cd8f2599369e989659efbc27c64d4dfd4fa54ef6710507c",
       "statements": [
         "-- 开户预置曾把自测网关写成 active，但网关只认 draft / live / disabled，路由只取 live。\n-- 只修复白名单非空的 mock 网关：它不产生真实扣款，且白名单仍会限制可见范围。\n-- 白名单为空的异常记录保持原样，留给管理员补齐后再发布。\nUPDATE `payment_gateways`\nSET `status` = 'live'\nWHERE `driver` = 'mock'\n  AND `status` = 'active'\n  AND `allowed_emails` IS NOT NULL\n  AND json_valid(`allowed_emails`)\n  AND json_array_length(`allowed_emails`) > 0;"
+      ]
+    },
+    {
+      "name": "0016_review_code.sql",
+      "sha256": "1de70d1e2697cea5814c7440d59918ee9e874b12c5b13a700d906baa9efc2aad",
+      "statements": [
+        "ALTER TABLE `customers` ADD `review_code` text;"
       ]
     }
   ]
