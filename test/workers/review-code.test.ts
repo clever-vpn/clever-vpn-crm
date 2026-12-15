@@ -163,4 +163,57 @@ describe("客户审核登录码", () => {
     });
     expect(res.status).toBe(401);
   });
+
+  it("审核码管理页：review=1 只返回已启用，q 可查任意客户", async () => {
+    const enabledEmail = "lookup-enabled@test.com";
+    const plainEmail = "lookup-plain@test.com";
+    const enabledId = await createCustomer(enabledEmail);
+    await createCustomer(plainEmail);
+    expect((await setReviewCode(enabledId, "246810")).status).toBe(200);
+
+    const enabledList = await call("/api/admin/customers?review=1");
+    expect(enabledList.status).toBe(200);
+    const enabled = (await enabledList.json()) as {
+      customers: { email: string; review_code: string | null }[];
+    };
+    expect(enabled.customers.some((c) => c.email === enabledEmail)).toBe(true);
+    expect(enabled.customers.some((c) => c.email === plainEmail)).toBe(false);
+    expect(enabled.customers.every((c) => c.review_code !== null)).toBe(true);
+
+    // 搜索不区分大小写；没有审核码的客户也要能搜到，才能给他启用
+    const searched = await call("/api/admin/customers?q=LOOKUP-");
+    expect(searched.status).toBe(200);
+    const found = (await searched.json()) as { customers: { email: string }[] };
+    expect(found.customers.map((c) => c.email).sort()).toEqual(
+      [enabledEmail, plainEmail].sort(),
+    );
+
+    // 两个条件同时给：只在已启用里按邮箱筛
+    const both = await call("/api/admin/customers?review=1&q=lookup-");
+    const mixed = (await both.json()) as { customers: { email: string }[] };
+    expect(mixed.customers.map((c) => c.email)).toEqual([enabledEmail]);
+  });
+
+  it("审核码管理页：客户超过 200 个时仍能查到旧的审核账号", async () => {
+    const oldEmail = "review-old@test.com";
+    const oldId = await createCustomer(oldEmail);
+    expect((await setReviewCode(oldId, "135790")).status).toBe(200);
+
+    const now = new Date().toISOString();
+    await env.DB.prepare(
+      `WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 205)
+       INSERT INTO customers (uuid, email, status, created_at)
+       SELECT 'bulk-' || x, 'review-bulk-' || x || '@test.com', 'active', ? FROM n`,
+    )
+      .bind(now)
+      .run();
+
+    const defaultList = await call("/api/admin/customers");
+    const defaultBody = (await defaultList.json()) as { customers: { email: string }[] };
+    expect(defaultBody.customers.some((c) => c.email === oldEmail)).toBe(false);
+
+    const reviewList = await call("/api/admin/customers?review=1");
+    const reviewBody = (await reviewList.json()) as { customers: { email: string }[] };
+    expect(reviewBody.customers.some((c) => c.email === oldEmail)).toBe(true);
+  });
 });

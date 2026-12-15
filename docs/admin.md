@@ -1,6 +1,6 @@
 # 管理后台
 
-> Last updated: 2026-12-13 — 契约/接口变更请同步本文件与 `docs/contract.md`。
+> Last updated: 2026-12-15 — 契约/接口变更请同步本文件与 `docs/contract.md`。
 
 定位：**单个管理员账号**的租户运营控制台。不是 SaaS 后台，不做多租户、不做角色模型。
 
@@ -62,13 +62,14 @@ CRM 也不必应付各家浏览器的第三方 Cookie 政策。代价是登录�
 
 ### 1.2 设置页组织
 
-侧栏「设置」是分组，分三个页面，不再把所有内容堆在 `/settings`：
+侧栏「设置」是分组，分以下页面，不再把所有内容堆在 `/settings`：
 
 | 路径 | 页面 | 放什么 |
 |---|---|---|
 | `/settings` | 系统设置 | 邮件发送、每日发信配额、CF API 对接、实例 ID（高级） |
 | `/settings/security` | 账号安全 | 修改密码、两步验证 + 登录设备摘要 |
 | `/settings/security/devices` | 登录设备 | 账号安全摘要的详情页：完整会话列表、踢出、退出其它设备；不进侧栏 |
+| `/settings/review-codes` | 审核码管理 | 查询/编辑 App Store 审核账号的备用登录码；默认只列已启用的，按邮箱可搜任意客户 |
 | `/settings/audit` | 审计日志 | 只读的管理员操作记录，可刷新、选最近 50/100/200 条 |
 
 账号安全也可从头像菜单直接进入。密码、2FA、会话属于“人”的安全操作，不是租户系统配置；
@@ -221,14 +222,15 @@ console.log(`pbkdf2$sha256$50000$${b64(salt)}$${b64(bits)}`);' '新密码'
 
 只用于 App Store 审核：审核员拿不到账号邮箱，需要一个能登录的备用入口。
 
-客户页点「审核码」，填 6 位数字即启用（可重复使用），清空即停止。启用期间
-`/auth/verify` 同时接受邮箱验证码和这个码；清空后只剩邮箱验证码。审核码只对已存在的
-客户生效，不会用它建新客户；`POST /auth/send-code` 不变，审核员仍要点「发送验证码」
-进入输码步骤，只是不需要收到那封邮件。
+在「设置 → 审核码管理」里操作：页面默认只列出已经启用审核码的客户，按邮箱可以查找
+任意客户并启用。填 6 位数字即启用（可重复使用），清空即停止。启用期间 `/auth/verify`
+同时接受邮箱验证码和这个码；清空后只剩邮箱验证码。审核码只对已存在的客户生效，不会
+用它建新客户；`POST /auth/send-code` 不变，审核员仍要点「发送验证码」进入输码步骤，
+只是不需要收到那封邮件。
 
 - 审核账号的订阅照常用客户页的「开通」按正常流程开好。
 - 审核码明文存在 `customers.review_code`，后台能直接查看，方便复制进 App Store 审核备注。
-- **审核结束后在客户页清空审核码**；清空只阻止之后的新登录，已经登录的会话不会退出。
+- **审核结束后在审核码管理页清空审核码**；清空只阻止之后的新登录，已经登录的会话不会退出。
 - 这是审核专用例外，不给普通用户当找回方式；账号价值低，不做防暴力尝试和过期。
 
 ## 5. API 一览
@@ -252,7 +254,7 @@ console.log(`pbkdf2$sha256$50000$${b64(salt)}$${b64(bits)}`);' '新密码'
 | GET | `/api/admin/marketing/report?since&until` | 营销报表：按活动聚合使用/领取 / 带动订单 / 实收 / 让利 / 新客 / 续费，口径见 §5.2 |
 | * | `/api/admin/plans*` | 套餐设计器（CRUD / 发布 / 下线 / 预览），见 [plans.md](plans.md)  |
 | GET/POST/POST/DELETE | `/api/admin/domains*` | 自定义域名（品牌网站 / 后台）：列表/绑定/解绑转发 cf-api；`POST /:hostname/check` 在 CRM 本地做 NS/DNS/HEAD 检查，见 [site-storage.md](site-storage.md) §5 |
-| GET/POST | `/api/admin/customers` | 客户列表 / 建客户（本地联调与补单用） |
+| GET/POST | `/api/admin/customers` | 客户列表 / 建客户（本地联调与补单用）；GET 支持 `q`（邮箱搜索，最多 50 条）和 `review=1`（只看已启用审核码的客户） |
 | GET/POST | `/api/admin/subscriptions` | 订阅历史 / 手工开通，见 [plans.md](plans.md) |
 | POST | `/api/admin/subscriptions/settle` | 跑一轮额度结算（**默认 dry-run**；线上由 cron 每小时跑） |
 | GET | `/api/admin/platform/lines` | 线路目录（只读直通 cf-api，不落库）；读不到时 502/400 + 可操作说明 |

@@ -77,6 +77,19 @@ export async function handleAdminSubscriptions(
   // ── 客户列表：带上"当前订阅 + 算出来的状态" ──
   //    单行模型下这就是全部真相：一个客户一行订阅（domain.md §1.2）
   if (method === "GET" && path === "/customers") {
+    // 审核码管理页的两个查询：
+    //   review=1 只看已启用审核码的客户（低频道，不受客户列表 200 条窗口限制）
+    //   q 按邮箱查任意客户，用来给新审核账号启用；最多 50 条
+    const q = (url.searchParams.get("q") ?? "").trim().toLowerCase();
+    const reviewOnly = url.searchParams.get("review") === "1";
+    const where: string[] = [];
+    const binds: string[] = [];
+    if (reviewOnly) where.push("c.review_code IS NOT NULL");
+    if (q) {
+      where.push("instr(lower(c.email), ?) > 0");
+      binds.push(q);
+    }
+    const limitSql = q ? "LIMIT 50" : reviewOnly ? "" : "LIMIT 200";
     const rows = await env.DB.prepare(
       `SELECT c.id, c.email, c.display_name, c.status, c.created_at, c.review_code,
               s.plan_id, s.kind AS sub_kind, s.expires_at, s.hold, s.hold_reason,
@@ -85,78 +98,81 @@ export async function handleAdminSubscriptions(
               s.line_ids
          FROM customers c
          LEFT JOIN platform_subscriptions s ON s.customer_id = c.id
-        ORDER BY c.id DESC LIMIT 200`,
-    ).all<{
-      id: number;
-      email: string;
-      display_name: string | null;
-      status: string;
-      created_at: string;
-      review_code: string | null;
-      plan_id: string | null;
-      sub_kind: string | null;
-      expires_at: string | null;
-      hold: string | null;
-      hold_reason: string | null;
-      period_anchor_day: number | null;
-      traffic_remaining_gb: number | null;
-      period_quota_gb: number | null;
-      traffic_total_gb: number | null;
-      period_extra_gb: number | null;
-      licence_limit: number | null;
-      paid_minor: number | null;
-      trial: number | null;
-      line_ids: string | null;
-    }>();
+        ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+        ORDER BY c.id DESC ${limitSql}`,
+    )
+      .bind(...binds)
+      .all<{
+        id: number;
+        email: string;
+        display_name: string | null;
+        status: string;
+        created_at: string;
+        review_code: string | null;
+        plan_id: string | null;
+        sub_kind: string | null;
+        expires_at: string | null;
+        hold: string | null;
+        hold_reason: string | null;
+        period_anchor_day: number | null;
+        traffic_remaining_gb: number | null;
+        period_quota_gb: number | null;
+        traffic_total_gb: number | null;
+        period_extra_gb: number | null;
+        licence_limit: number | null;
+        paid_minor: number | null;
+        trial: number | null;
+        line_ids: string | null;
+      }>();
 
     const customers = (rows.results ?? []).map((r) => {
-      if (r.plan_id === null) {
+        if (r.plan_id === null) {
+          return {
+            id: r.id,
+            email: r.email,
+            display_name: r.display_name,
+            created_at: r.created_at,
+            review_code: r.review_code,
+            subscription: null,
+          };
+        }
+        const state = statusOf(
+          {
+            hold: (r.hold ?? "none") as "none" | "frozen" | "revoked",
+            hold_reason: r.hold_reason,
+            expires_at: r.expires_at,
+            traffic_remaining_gb: r.traffic_remaining_gb,
+            kind: (r.sub_kind ?? "period") as "period" | "traffic" | "addon",
+            period_anchor_day: r.period_anchor_day,
+            trial: r.trial === 1,
+          },
+          new Date(),
+        );
         return {
           id: r.id,
           email: r.email,
           display_name: r.display_name,
           created_at: r.created_at,
           review_code: r.review_code,
-          subscription: null,
+          subscription: {
+            plan_id: r.plan_id,
+            kind: r.sub_kind,
+            expires_at: r.expires_at,
+            licence_limit: r.licence_limit,
+            period_quota_gb: r.period_quota_gb,
+            traffic_total_gb: r.traffic_total_gb,
+            traffic_remaining_gb: r.traffic_remaining_gb,
+            period_extra_gb: r.period_extra_gb,
+            paid_minor: r.paid_minor,
+            trial: r.trial === 1,
+            // 线路权益快照（空 = 全部线路）：后台表格直接展示，避免再点一次详情
+            line_ids: parseLineIds(r.line_ids),
+            status: state.status,
+            // 后台看到的是机器原因 + 用户文案两个字段
+            status_reason: state.reason,
+            status_text: state.status_text,
+          },
         };
-      }
-      const state = statusOf(
-        {
-          hold: (r.hold ?? "none") as "none" | "frozen" | "revoked",
-          hold_reason: r.hold_reason,
-          expires_at: r.expires_at,
-          traffic_remaining_gb: r.traffic_remaining_gb,
-          kind: (r.sub_kind ?? "period") as "period" | "traffic" | "addon",
-          period_anchor_day: r.period_anchor_day,
-          trial: r.trial === 1,
-        },
-        new Date(),
-      );
-      return {
-        id: r.id,
-        email: r.email,
-        display_name: r.display_name,
-        created_at: r.created_at,
-        review_code: r.review_code,
-        subscription: {
-          plan_id: r.plan_id,
-          kind: r.sub_kind,
-          expires_at: r.expires_at,
-          licence_limit: r.licence_limit,
-          period_quota_gb: r.period_quota_gb,
-          traffic_total_gb: r.traffic_total_gb,
-          traffic_remaining_gb: r.traffic_remaining_gb,
-          period_extra_gb: r.period_extra_gb,
-          paid_minor: r.paid_minor,
-          trial: r.trial === 1,
-          // 线路权益快照（空 = 全部线路）：后台表格直接展示，避免再点一次详情
-          line_ids: parseLineIds(r.line_ids),
-          status: state.status,
-          // 后台看到的是机器原因 + 用户文案两个字段
-          status_reason: state.reason,
-          status_text: state.status_text,
-        },
-      };
     });
     return json({ customers });
   }
@@ -169,23 +185,23 @@ export async function handleAdminSubscriptions(
     const where: string[] = [];
     const binds: (string | number)[] = [];
     if (status) {
-      where.push("o.status = ?");
-      binds.push(status);
+        where.push("o.status = ?");
+        binds.push(status);
     }
     if (customerId) {
-      where.push("o.customer_id = ?");
-      binds.push(customerId);
+        where.push("o.customer_id = ?");
+        binds.push(customerId);
     }
     const rows = await env.DB.prepare(
-      `SELECT o.id, o.code, o.customer_id, c.email, o.plan_id, o.kind, o.amount_minor,
-              o.currency, o.source, o.payment_method, o.status, o.paid_at, o.created_at,
-              o.provider_trade_no, o.pay_url, o.refunded_minor
-         FROM orders o LEFT JOIN customers c ON c.id = o.customer_id
-         ${where.length ? "WHERE " + where.join(" AND ") : ""}
-         ORDER BY o.id DESC LIMIT ?`,
+        `SELECT o.id, o.code, o.customer_id, c.email, o.plan_id, o.kind, o.amount_minor,
+                o.currency, o.source, o.payment_method, o.status, o.paid_at, o.created_at,
+                o.provider_trade_no, o.pay_url, o.refunded_minor
+           FROM orders o LEFT JOIN customers c ON c.id = o.customer_id
+           ${where.length ? "WHERE " + where.join(" AND ") : ""}
+           ORDER BY o.id DESC LIMIT ?`,
     )
-      .bind(...binds, limit)
-      .all();
+        .bind(...binds, limit)
+        .all();
     return json({ orders: rows.results ?? [] });
   }
 
@@ -194,19 +210,19 @@ export async function handleAdminSubscriptions(
   if (method === "POST" && refundOne) {
     const body = await readBody(request);
     const result = await refundOrder(env, {
-      orderCode: refundOne[1]!,
-      amountMinor: Number(body.amount_minor),
-      reason: String(body.reason ?? ""),
-      gatewayRef:
-        typeof body.gateway_ref === "string" ? body.gateway_ref : undefined,
-      actor,
+        orderCode: refundOne[1]!,
+        amountMinor: Number(body.amount_minor),
+        reason: String(body.reason ?? ""),
+        gatewayRef:
+          typeof body.gateway_ref === "string" ? body.gateway_ref : undefined,
+        actor,
     });
     if (!result.ok) return fail(result.status, result.code, result.message);
     await audit(env, actor, "order_refunded", refundOne[1]!, {
-      amount_minor: result.refundedMinor,
-      total_refunded_minor: result.totalRefundedMinor,
-      voided: result.voided,
-      platform_synced: result.platformSynced,
+        amount_minor: result.refundedMinor,
+        total_refunded_minor: result.totalRefundedMinor,
+        voided: result.voided,
+        platform_synced: result.platformSynced,
     });
     return json(result);
   }
@@ -227,19 +243,19 @@ export async function handleAdminSubscriptions(
     const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return fail(400, "invalid_email");
     const exists = await env.DB.prepare(`SELECT id FROM customers WHERE email = ?`).bind(email)
-      .first<{ id: number }>();
+        .first<{ id: number }>();
     if (exists) return json({ customer: { id: exists.id, email } });
     const res = await env.DB.prepare(
-      `INSERT INTO customers (uuid, email, display_name, status, created_at)
-       VALUES (?, ?, ?, 'active', ?)`,
+        `INSERT INTO customers (uuid, email, display_name, status, created_at)
+         VALUES (?, ?, ?, 'active', ?)`,
     )
-      .bind(
-        crypto.randomUUID(),
-        email,
-        typeof body.display_name === "string" ? body.display_name : null,
-        new Date().toISOString(),
-      )
-      .run();
+        .bind(
+          crypto.randomUUID(),
+          email,
+          typeof body.display_name === "string" ? body.display_name : null,
+          new Date().toISOString(),
+        )
+        .run();
     const id = Number(res.meta.last_row_id ?? 0);
     await audit(env, actor, "customer_created", String(id), { email });
     return json({ customer: { id, email } }, 201);
@@ -251,22 +267,22 @@ export async function handleAdminSubscriptions(
   if (method === "POST" && reviewCodeOne) {
     const customerId = Number(reviewCodeOne[1]);
     const customer = await env.DB.prepare(`SELECT id, email FROM customers WHERE id = ?`)
-      .bind(customerId)
-      .first<{ id: number; email: string }>();
+        .bind(customerId)
+        .first<{ id: number; email: string }>();
     if (!customer) return fail(404, "customer_not_found");
 
     const body = await readBody(request);
     const raw = body.review_code;
     const code = raw === null || raw === undefined ? "" : String(raw).trim();
     if (code !== "" && !/^\d{6}$/.test(code)) {
-      return fail(400, "invalid_review_code", "审核码必须是 6 位数字；留空表示停止");
+        return fail(400, "invalid_review_code", "审核码必须是 6 位数字；留空表示停止");
     }
 
     await env.DB.prepare(`UPDATE customers SET review_code = ? WHERE id = ?`)
-      .bind(code === "" ? null : code, customerId)
-      .run();
+        .bind(code === "" ? null : code, customerId)
+        .run();
     await audit(env, actor, code === "" ? "review_code_cleared" : "review_code_set", String(customerId), {
-      email: customer.email,
+        email: customer.email,
     });
     return json({ ok: true, review_code: code === "" ? null : code });
   }
@@ -277,10 +293,10 @@ export async function handleAdminSubscriptions(
     if (!customerId) return fail(400, "customer_id_required");
     const subscription = await customerSubscription(env, customerId);
     return json({
-      subscription,
-      // 状态是算出来的，顺带把原因给后台，避免运营自己算
-      state: subscription ? statusOf(subscription) : null,
-      changes: await listChanges(env, customerId),
+        subscription,
+        // 状态是算出来的，顺带把原因给后台，避免运营自己算
+        state: subscription ? statusOf(subscription) : null,
+        changes: await listChanges(env, customerId),
     });
   }
 
@@ -293,10 +309,10 @@ export async function handleAdminSubscriptions(
     if (!planId) return fail(400, "plan_id_required");
 
     const planRow = await env.DB.prepare(
-      `SELECT id, name, kind, price_minor, currency, licence_limit, term_days, monthly_quota_gb,
-         traffic_gb, validity_days, line_ids, up_mbps, down_mbps, sales_channels,
-         store_product_id, sort_order, status, retired_at
-       FROM plans WHERE id = ?`,
+        `SELECT id, name, kind, price_minor, currency, licence_limit, term_days, monthly_quota_gb,
+           traffic_gb, validity_days, line_ids, up_mbps, down_mbps, sales_channels,
+           store_product_id, sort_order, status, retired_at
+         FROM plans WHERE id = ?`,
     ).bind(planId).first<PlanRow>();
     if (!planRow) return fail(404, "plan_not_found");
 
@@ -304,8 +320,8 @@ export async function handleAdminSubscriptions(
     if (plan.kind === "addon") return fail(400, "addon_not_main_subscription", "加购包请走换购流程（暂未开放）");
 
     const paidMinor = body.paid_minor === undefined || body.paid_minor === null
-      ? plan.price_minor
-      : Number(body.paid_minor);
+        ? plan.price_minor
+        : Number(body.paid_minor);
     if (!Number.isFinite(paidMinor) || paidMinor < 0) return fail(400, "invalid_paid_minor");
 
     const now = body.now ? new Date(String(body.now)) : undefined;
@@ -315,13 +331,13 @@ export async function handleAdminSubscriptions(
     const id = await upsertSubscription(env, { ...draft, id: before?.id ?? 0 });
     const after = await customerSubscription(env, customerId);
     await logChange(env, {
-      customer_id: customerId,
-      subscription_id: id,
-      action: "new",
-      before,
-      after,
-      paid_minor: paidMinor,
-      detail: { plan_id: plan.id, kind: plan.kind, by: "admin" },
+        customer_id: customerId,
+        subscription_id: id,
+        action: "new",
+        before,
+        after,
+        paid_minor: paidMinor,
+        detail: { plan_id: plan.id, kind: plan.kind, by: "admin" },
     });
     await audit(env, actor, "subscription_created", String(id), { plan: plan.id, paid_minor: paidMinor });
     return json({ subscription: { id, ...draft }, plan: planForClient(plan) }, 201);
@@ -336,23 +352,23 @@ export async function handleAdminSubscriptions(
     const sub = await customerSubscription(env, customerId);
     if (!sub) return fail(404, "no_subscription", "这个客户还没有订阅");
     try {
-      const provisioned = await provisionSubscriptionNow(env, sub, "new");
-      await audit(env, actor, "subscription_provisioned", String(customerId), {
-        old_platform_customer_id: sub.platform_customer_id,
-        platform_customer_id: provisioned.platformCustomerId,
-      });
-      return json({
-        ok: true,
-        platform_customer_id: provisioned.platformCustomerId,
-        activation_code: provisioned.code,
-        // `true` = 原来绑过平台客户、现在换成了新的（码换了 ⇒ 用户的设备要重新取许可）
-        replaced:
-          Boolean(sub.platform_customer_id) &&
-          sub.platform_customer_id !== provisioned.platformCustomerId,
-      });
+        const provisioned = await provisionSubscriptionNow(env, sub, "new");
+        await audit(env, actor, "subscription_provisioned", String(customerId), {
+          old_platform_customer_id: sub.platform_customer_id,
+          platform_customer_id: provisioned.platformCustomerId,
+        });
+        return json({
+          ok: true,
+          platform_customer_id: provisioned.platformCustomerId,
+          activation_code: provisioned.code,
+          // `true` = 原来绑过平台客户、现在换成了新的（码换了 ⇒ 用户的设备要重新取许可）
+          replaced:
+            Boolean(sub.platform_customer_id) &&
+            sub.platform_customer_id !== provisioned.platformCustomerId,
+        });
     } catch (e) {
-      const message = e instanceof Error ? e.message : String(e);
-      return fail(502, "platform_failed", `落账失败：${message}`);
+        const message = e instanceof Error ? e.message : String(e);
+        return fail(502, "platform_failed", `落账失败：${message}`);
     }
   }
 
@@ -364,15 +380,15 @@ export async function handleAdminSubscriptions(
   if (method === "POST" && holdOne) {
     const body = await readBody(request);
     const result = await setCustomerHold(env, {
-      customerId: Number(holdOne[1]),
-      frozen: body.frozen !== false,
-      reason: typeof body.reason === "string" ? body.reason : "",
+        customerId: Number(holdOne[1]),
+        frozen: body.frozen !== false,
+        reason: typeof body.reason === "string" ? body.reason : "",
     });
     if (!result.ok) {
-      return fail(result.code === "no_subscription" ? 404 : 400, result.code, result.message);
+        return fail(result.code === "no_subscription" ? 404 : 400, result.code, result.message);
     }
     await audit(env, actor, result.hold === "frozen" ? "customer_frozen" : "customer_unfrozen",
-      String(holdOne[1]), { reason: body.reason });
+        String(holdOne[1]), { reason: body.reason });
     return json({ ok: true, hold: result.hold, platform_synced: result.platform_synced });
   }
 
@@ -383,29 +399,29 @@ export async function handleAdminSubscriptions(
   if (method === "POST" && linesOne) {
     const body = await readBody(request);
     if (!Array.isArray(body.line_ids) && body.line_ids !== null) {
-      return fail(400, "invalid_line_ids", "line_ids 必须是数组（空数组 = 全部线路）");
+        return fail(400, "invalid_line_ids", "line_ids 必须是数组（空数组 = 全部线路）");
     }
     const result = await setSubscriptionLines(env, {
-      customerId: Number(linesOne[1]),
-      lineIds: body.line_ids ?? [],
-      reason: typeof body.reason === "string" ? body.reason : "",
-      operator: actor,
+        customerId: Number(linesOne[1]),
+        lineIds: body.line_ids ?? [],
+        reason: typeof body.reason === "string" ? body.reason : "",
+        operator: actor,
     });
     if (!result.ok) {
-      const status =
-        result.error === "no_subscription" ? 404 : result.error === "platform_failed" ? 502 : 400;
-      return fail(status, result.error ?? "invalid", result.message);
+        const status =
+          result.error === "no_subscription" ? 404 : result.error === "platform_failed" ? 502 : 400;
+        return fail(status, result.error ?? "invalid", result.message);
     }
     await audit(env, actor, "subscription_lines_changed", String(linesOne[1]), {
-      before: result.before?.line_ids ?? [],
-      after: result.applied,
-      reason: typeof body.reason === "string" ? body.reason.trim() : "",
+        before: result.before?.line_ids ?? [],
+        after: result.applied,
+        reason: typeof body.reason === "string" ? body.reason.trim() : "",
     });
     return json({
-      ok: true,
-      subscription: result.after,
-      applied: result.applied,
-      platform_synced: result.platform_synced,
+        ok: true,
+        subscription: result.after,
+        applied: result.applied,
+        platform_synced: result.platform_synced,
     });
   }
 
@@ -415,30 +431,30 @@ export async function handleAdminSubscriptions(
     if (!customerId) return fail(400, "customer_id_required");
 
     const result = await adjustSubscription(env, {
-      customerId,
-      days: body.days === undefined || body.days === null ? 0 : Number(body.days),
-      gb: body.gb === undefined || body.gb === null ? 0 : Number(body.gb),
-      reason: typeof body.reason === "string" ? body.reason : "",
-      operator: actor,
+        customerId,
+        days: body.days === undefined || body.days === null ? 0 : Number(body.days),
+        gb: body.gb === undefined || body.gb === null ? 0 : Number(body.gb),
+        reason: typeof body.reason === "string" ? body.reason : "",
+        operator: actor,
     });
 
     if (!result.ok) {
-      const status =
-        result.error === "no_subscription" ? 404 : result.error === "platform_unreadable" ? 502 : 400;
-      return fail(status, result.error ?? "invalid", result.message);
+        const status =
+          result.error === "no_subscription" ? 404 : result.error === "platform_unreadable" ? 502 : 400;
+        return fail(status, result.error ?? "invalid", result.message);
     }
 
     await audit(env, actor, "subscription_adjusted", String(customerId), {
-      days: result.applied.days,
-      gb: result.applied.gb,
-      reason: (body.reason as string).trim(),
+        days: result.applied.days,
+        gb: result.applied.gb,
+        reason: (body.reason as string).trim(),
     });
 
     return json({
-      subscription: result.after,
-      applied: result.applied,
-      records: result.records,
-      platform_synced: result.platform_synced,
+        subscription: result.after,
+        applied: result.applied,
+        records: result.records,
+        platform_synced: result.platform_synced,
     });
   }
 
@@ -449,7 +465,7 @@ export async function handleAdminSubscriptions(
     const customerId = body.customer_id ? Number(body.customer_id) : undefined;
     const report = await runSettlement(env, { dryRun, customerId });
     if (!dryRun && report.settled) {
-      await audit(env, actor, "subscriptions_settled", "-", { settled: report.settled });
+        await audit(env, actor, "subscriptions_settled", "-", { settled: report.settled });
     }
     return json({ ...report, dry_run: dryRun });
   }

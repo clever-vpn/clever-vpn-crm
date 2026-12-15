@@ -409,7 +409,13 @@ export const api = {
     return call<MarketingReport>("GET", `/marketing/report?${q}`);
   },
   // ── 客户与订单 ──
-  customers: () => call<{ customers: AdminCustomer[] }>("GET", "/customers"),
+  customers: (params: { q?: string; review?: boolean } = {}) => {
+    const qs = new URLSearchParams();
+    if (params.q) qs.set("q", params.q);
+    if (params.review) qs.set("review", "1");
+    const search = qs.toString();
+    return call<{ customers: AdminCustomer[] }>("GET", `/customers${search ? `?${search}` : ""}`);
+  },
   createCustomer: (email: string) =>
     call<{ customer: { id: number; email: string } }>("POST", "/customers", { email }),
   /** 审核登录码：6 位码启用/替换，空值停止 */

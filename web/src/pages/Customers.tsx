@@ -73,11 +73,6 @@ export default function Customers() {
   const [holdBusy, setHoldBusy] = useState(false);
   const [holdForm] = Form.useForm<{ reason: string }>();
 
-  // 审核登录码：给 App Store 审核账号的备用入口，空值 = 只用邮箱验证码
-  const [reviewOpen, setReviewOpen] = useState(false);
-  const [reviewTarget, setReviewTarget] = useState<AdminCustomer | null>(null);
-  const [reviewBusy, setReviewBusy] = useState(false);
-  const [reviewForm] = Form.useForm<{ review_code: string }>();
 
   // 线路权益（与"调整权益"是两件事：它只改可用线路白名单，不涉及天数/流量）
   const [linesOpen, setLinesOpen] = useState(false);
@@ -119,29 +114,6 @@ export default function Customers() {
       message.error(e instanceof ApiError ? e.message || e.code : "创建失败");
     } finally {
       setAddBusy(false);
-    }
-  }
-
-  function openReview(customer: AdminCustomer) {
-    setReviewTarget(customer);
-    reviewForm.setFieldsValue({ review_code: customer.review_code ?? "" });
-    setReviewOpen(true);
-  }
-
-  async function submitReview() {
-    if (!reviewTarget) return;
-    const v = await reviewForm.validateFields();
-    const code = (v.review_code ?? "").trim();
-    setReviewBusy(true);
-    try {
-      await api.setReviewCode(reviewTarget.id, code === "" ? null : code);
-      message.success(code === "" ? "已停止审核码" : "已启用审核码");
-      setReviewOpen(false);
-      await load();
-    } catch (e) {
-      message.error(e instanceof ApiError ? e.message || e.code : "保存失败");
-    } finally {
-      setReviewBusy(false);
     }
   }
 
@@ -299,11 +271,6 @@ export default function Customers() {
                   <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                     #{c.id} · 注册于 {day(c.created_at)}
                   </Typography.Text>
-                  {c.review_code && (
-                    <Tag color="purple" style={{ marginTop: 2 }}>
-                      审核码 {c.review_code}
-                    </Tag>
-                  )}
                 </Space>
               ),
             },
@@ -389,9 +356,9 @@ export default function Customers() {
             {
               title: "操作",
               key: "actions",
-              width: 240,
+              width: 200,
               render: (_, c) => (
-                <Space size={4} wrap>
+                <Space size={4}>
                   <Button size="small" onClick={() => openGrant(c, c.subscription?.plan_id)}>
                     {c.subscription ? "续订 / 升级" : "开通"}
                   </Button>
@@ -405,9 +372,6 @@ export default function Customers() {
                       线路
                     </Button>
                   )}
-                  <Button size="small" onClick={() => openReview(c)}>
-                    审核码
-                  </Button>
                   {c.subscription && (
                     <Button
                       size="small"
@@ -555,43 +519,6 @@ export default function Customers() {
             <Input placeholder="例：欠费暂停 / 投诉核实中 / 已结清" />
           </Form.Item>
         </Form>
-      </Modal>
-
-      {/* 审核登录码：只给 App Store 审核账号的备用入口，不改变邮箱验证码主路径 */}
-      <Modal
-        open={reviewOpen}
-        title={reviewTarget ? `审核码：${reviewTarget.email}` : "审核码"}
-        onCancel={() => setReviewOpen(false)}
-        onOk={() => void submitReview()}
-        confirmLoading={reviewBusy}
-        okText="保存"
-        destroyOnHidden
-      >
-        <Typography.Paragraph type="secondary" style={{ marginTop: 12 }}>
-          填 6 位数字即启用：该账号在邮箱验证码之外，也能用这个码登录（可重复使用）。
-          留空并保存即停止，之后只能走邮箱验证码。停止不会退出已经登录的设备，也不影响订阅。
-        </Typography.Paragraph>
-        <Form form={reviewForm} layout="vertical">
-          <Form.Item
-            label="审核码（留空 = 停止）"
-            name="review_code"
-            rules={[
-              {
-                validator: async (_, value) => {
-                  const code = String(value ?? "").trim();
-                  if (code && !/^\d{6}$/.test(code)) {
-                    throw new Error("审核码必须是 6 位数字；留空表示停止");
-                  }
-                },
-              },
-            ]}
-          >
-            <Input placeholder="6 位数字" maxLength={6} inputMode="numeric" />
-          </Form.Item>
-        </Form>
-        <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
-          只给 App Store 审核员使用：把邮箱和这里的码填进审核备注，审核结束后请清空。
-        </Typography.Paragraph>
       </Modal>
 
       {/* 线路权益：直接改这个客户能用的线路（写订阅快照 + 投影到 cf-api） */}
