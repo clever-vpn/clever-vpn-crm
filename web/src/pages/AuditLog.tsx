@@ -22,6 +22,8 @@ const ACTION_LABELS: Record<string, string> = {
   customer_created: "新建客户",
   customer_updated: "修改客户",
   customer_lines_updated: "修改客户线路",
+  review_code_set: "设置审核码",
+  review_code_cleared: "清空审核码",
   subscription_created: "手工开通订阅",
   subscription_updated: "修改订阅",
   subscription_settled: "订阅结算",

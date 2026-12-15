@@ -54,6 +54,7 @@ import PlansList from "./PlansList";
 import PromotionDetail from "./PromotionDetail";
 import PromotionEditor from "./PromotionEditor";
 import PromotionsList from "./PromotionsList";
+import ReviewCodes from "./ReviewCodes";
 import Settings from "./Settings";
 import Site from "./Site";
 import AppPage from "./App";
@@ -134,6 +135,7 @@ const NAV: NavItem[] = [
     children: [
       { key: "/settings", href: "/settings", label: "系统设置" },
       { key: "/settings/security", href: "/settings/security", label: "账号安全" },
+      { key: "/settings/review-codes", href: "/settings/review-codes", label: "审核码管理" },
       { key: "/settings/audit", href: "/settings/audit", label: "审计日志" },
     ],
   },
@@ -315,6 +317,8 @@ export default function Shell({
       <AccountSecurity me={me} onMeChanged={onMeChanged} />
     ) : path === "/settings/security/devices" ? (
       <LoginDevices />
+    ) : path === "/settings/review-codes" ? (
+      <ReviewCodes />
     ) : path === "/settings/audit" ? (
       <AuditLog />
     ) : path === "/customers" ? (
